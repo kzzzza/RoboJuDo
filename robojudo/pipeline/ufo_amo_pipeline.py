@@ -126,7 +126,7 @@ class UfoAmoPipeline(UfoM0Pipeline):
             self.model_times = {name: deque(maxlen=4096) for name in self.model_max_s}
             self.policy.policy.set_tracking_enabled(True)
             for _ in range(10):
-                self.policy.get_action(np.zeros(721, dtype=np.float32))
+                self.policy.get_action(np.zeros(getattr(self.policy.policy, "observation_dim", 721), dtype=np.float32))
             self.policy.reset()
             reset_amo(self.amo, self.env.get_data())
             for _ in range(10):
@@ -134,6 +134,7 @@ class UfoAmoPipeline(UfoM0Pipeline):
                 self.amo.get_pd_target(obs)
             reset_amo(self.amo, self.env.get_data())
             self._source_play(False)
+            self._viewer_status()
         except BaseException:
             if self.ctrl_manager is not None:
                 self.ctrl_manager.shutdown()
@@ -159,6 +160,19 @@ class UfoAmoPipeline(UfoM0Pipeline):
         self.events.append(row)
         self.counts["transitions"] += 1
         logger.info("UFO/AMO %s -> %s: %s", old, state, reason)
+        self._viewer_status()
+
+    def _viewer_status(self):
+        viewer = getattr(self.env,"viewer",None)
+        if viewer is None:
+            return
+        hints = {"DISARMED":"A: 3s pose", "INITIALIZING":"Wait for pose, then press Y",
+                 "PREPARED":"Y: active AMO balance", "AMO":"B: video policy; arrows: walk",
+                 "SETTLING":"Stopping walking", "CALIBRATING":"Stand still; Y/X cancels",
+                 "TO_UFO":"Switching to video policy", "TRACKING":"Y/X: AMO; Space: stop",
+                 "TO_AMO":"Switching to AMO", "STOPPED":"Release keys, then A -> Y -> B"}
+        hint = "FAULT LOCKED: restart after checking logs" if self._fault_stop else hints.get(self.real_state,"")
+        viewer.control_status = (self.real_state,hint)
 
     @staticmethod
     def _smooth(value):
@@ -185,14 +199,19 @@ class UfoAmoPipeline(UfoM0Pipeline):
             buttons = {name: bool(remote.get("buttons", {}).get(name, False)) for name in self.BUTTONS}
             axes = {name: float(remote.get("axes", {}).get(name, 0.0)) for name in AXES}
         else:
+            pressed = set()
             for event in ctrl.get("KeyboardCtrl", {}).get("keyboard_event", []):
                 key = event["name"].lower()
                 if event["pressed"]:
+                    if key not in self._keys:
+                        pressed.add(key)
                     self._keys.add(key)
                 else:
                     self._keys.discard(key)
             mapping = {"A": "a", "Y": "y", "B": "b", "X": "x", "R2": "key.space"}
-            buttons = {name: key in self._keys for name, key in mapping.items()}
+            # Preserve a tap whose press and release both arrived between two
+            # 50Hz polls. It is consumed this cycle and never queued for later.
+            buttons = {name: key in self._keys or key in pressed for name, key in mapping.items()}
             axes = dict(LeftX=float(("key.right" in self._keys) - ("key.left" in self._keys)),
                         LeftY=float(("key.up" in self._keys) - ("key.down" in self._keys)),
                         RightX=float(("l" in self._keys) - ("j" in self._keys)), RightY=0.0)
@@ -296,6 +315,7 @@ class UfoAmoPipeline(UfoM0Pipeline):
             self._state("STOPPED", reason)
             self.counts["faults" if fault else "operator_stops"] += 1
         self._fault_stop |= fault
+        self._viewer_status()
         self._released_after_stop = False
         self._walking_unlocked = False
         self._source_play(False)

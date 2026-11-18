@@ -106,6 +106,28 @@ class G1DdsTests(unittest.TestCase):
         time.sleep(0.03)
         self.assertEqual(len(env._publisher.commands), 1, "No background resend is allowed")
 
+    def test_v7_stream_fault_blocks_policy_but_holds_new_valid_feedback(self):
+        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v7").get_cfg().env
+        self.cfg.unitree.net_if = "lo"
+        env = self.environment()
+        env.update()
+        env.step(env.dof_pos)
+        bad = state(3)
+        bad.crc ^= 1
+        env._reader._receive(bad)
+        env.update()
+        with self.assertRaisesRegex(G1DdsError,"CRC"):
+            env.step(env.dof_pos)
+        self.assertEqual(len(env._publisher.commands),1)
+        self.assertTrue(env.send_hold())
+        env._reader._receive(state(4))
+        env.update()
+        with self.assertRaisesRegex(G1DdsError,"latched"):
+            env.step(env.dof_pos)
+        self.assertTrue(env.send_hold())
+        self.assertEqual(env._reader.latest().tick,4)
+        self.assertEqual(len(env._publisher.commands),3)
+
     def test_motor_mapping_uses_names_for_both_feedback_and_commands(self):
         dof = self.cfg.dof
         for name in ("joint_names", "default_pos", "stiffness", "damping", "torque_limits", "position_limits"):

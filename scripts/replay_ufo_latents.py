@@ -14,7 +14,7 @@ import numpy as np
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--latent-dir", required=True)
-    parser.add_argument("--variant", choices=("original", "tcn", "mlp"), required=True)
+    parser.add_argument("--variant", choices=("original", "tcn", "mlp", "tcn-gru"), required=True)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--metrics-json")
     args = parser.parse_args()

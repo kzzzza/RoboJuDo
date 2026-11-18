@@ -21,6 +21,7 @@ class G1Snapshot:
     quaternion: np.ndarray
     gyroscope: np.ndarray
     remote: bytes
+    accelerometer: np.ndarray | None = None
 
 
 class G1StateReader:
@@ -32,7 +33,7 @@ class G1StateReader:
     """
 
     def __init__(self, net_if, *, domain_id=0, feedback_timeout_s=0.1,
-                 topic="rt/lowstate", clock=time.monotonic):
+                 topic="rt/lowstate", clock=time.monotonic, preserve_sensors=False):
         if not net_if:
             raise ValueError("An explicit G1 network interface is required")
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
@@ -40,18 +41,21 @@ class G1StateReader:
         from unitree_sdk2py.utils.crc import CRC
 
         self.clock = clock
+        self.preserve_sensors = preserve_sensors
+        self.sensor_callback = None
         self.feedback_timeout_s = feedback_timeout_s
         self._condition = threading.Condition()
         self._snapshot = None
         self._progress = 0
         self._closed = False
         self._fatal = None
+        self.sensor_stream_fault = None
         self._stats = dict(accepted=0, crc_errors=0, old_ticks=0, invalid_states=0)
         self._crc = CRC()
         ChannelFactoryInitialize(domain_id, net_if)
         self._subscriber = ChannelSubscriber(topic, LowState_)
         try:
-            self._subscriber.Init(self._receive, 1)
+            self._subscriber.Init(self._receive, 128 if preserve_sensors else 1)
         except BaseException:
             self.close()
             raise
@@ -71,6 +75,9 @@ class G1StateReader:
             try:
                 if self._crc.Crc(msg) != msg.crc:
                     self._stats["crc_errors"] += 1
+                    if self.preserve_sensors:
+                        self.sensor_stream_fault = "CRC error in lossless V7 sensor stream"
+                        self._condition.notify_all()
                     return
                 if msg.mode_machine not in (2, 5):
                     raise ValueError(f"Expected unlocked 29DOF G1, mode_machine={msg.mode_machine}")
@@ -83,6 +90,9 @@ class G1StateReader:
                     delta = (tick - self._snapshot.tick) & 0xFFFFFFFF
                     if not 0 < delta < 0x80000000:
                         self._stats["old_ticks"] += 1
+                        if self.preserve_sensors:
+                            self.sensor_stream_fault = "Repeated/out-of-order tick in lossless V7 sensor stream"
+                            self._condition.notify_all()
                         return
                 q = self._array([m.q for m in msg.motor_state[:29]], 29)
                 dq = self._array([m.dq for m in msg.motor_state[:29]], 29)
@@ -95,9 +105,12 @@ class G1StateReader:
                     raise ValueError("Expected 40 remote-control bytes")
                 if any(m.motorstate for m in msg.motor_state[:29]):
                     raise ValueError("G1 reports a joint motor fault")
-                self._snapshot = G1Snapshot(tick, int(msg.mode_machine), self.clock(), q, dq, quat, gyro, remote)
+                acceleration = self._array(msg.imu_state.accelerometer, 3) if self.preserve_sensors else None
+                self._snapshot = G1Snapshot(tick, int(msg.mode_machine), self.clock(), q, dq, quat, gyro, remote, acceleration)
                 self._progress += 1
                 self._stats["accepted"] += 1
+                if self.sensor_callback is not None and self.sensor_stream_fault is None:
+                    self.sensor_callback(self._snapshot)
             except Exception as exc:
                 self._fatal = str(exc)
                 self._stats["invalid_states"] += 1
@@ -134,7 +147,10 @@ class G1StateReader:
 
     def metrics(self):
         with self._condition:
-            return {**self._stats, "feedback_fault": self._fatal}
+            result = {**self._stats, "feedback_fault": self._fatal}
+            if self.preserve_sensors:
+                result["sensor_stream_fault"] = self.sensor_stream_fault
+            return result
 
     def close(self):
         with self._condition:

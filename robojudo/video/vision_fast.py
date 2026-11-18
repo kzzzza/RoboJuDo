@@ -26,7 +26,7 @@ class FastVisionWorker(VisionWorker):
 
     def __init__(self, packages, variant, device, *, cache_dir=DEFAULT_CACHE, hmr_backend="auto",
                  detector_backend="auto"):
-        if variant not in ("tcn", "mlp") or torch.device(device).type != "cuda":
+        if variant not in ("tcn", "mlp", "tcn-gru") or torch.device(device).type != "cuda":
             raise ValueError("Low-latency vision requires CUDA and tcn/mlp; use legacy for other modes")
         torch.cuda.set_device(device)
         self.cache_dir = Path(cache_dir)
@@ -54,8 +54,11 @@ class FastVisionWorker(VisionWorker):
                 self._temporal_forward(torch.zeros(1, 50, 1024, device=device),
                                        torch.zeros(1, 16, 1024, device=device),
                                        torch.zeros(1, 16, dtype=torch.bool, device=device))
-                self.head(torch.zeros(1, 64, 1024, device=device),
-                          torch.ones(1, 64, dtype=torch.bool, device=device))
+                if self.variant == "tcn-gru":
+                    self.head(torch.zeros(1, 2, 1024, device=device))
+                else:
+                    self.head(torch.zeros(1, 64, 1024, device=device),
+                              torch.ones(1, 64, dtype=torch.bool, device=device))
         torch.cuda.synchronize(device)
         self.warmup_s = time.monotonic() - began
         self.reset_stream()
@@ -212,6 +215,12 @@ class FastVisionWorker(VisionWorker):
     def _window_results(self, count=None):
         u, _ = self._window_u()
         count = min(count or 1, self.WINDOW)
+        if self.variant == "tcn-gru":
+            start = self._start_event()
+            result = self._root_results(u, count)
+            self._head_events.append((start, self._start_event()))
+            self._processed_end = time.monotonic()
+            return result
         new_u = u[-count:]
         start = self._start_event()
         with torch.inference_mode():

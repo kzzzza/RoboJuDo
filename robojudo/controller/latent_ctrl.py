@@ -10,7 +10,7 @@ import numpy as np
 
 from robojudo.controller import Controller, ctrl_registry
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
-from robojudo.video.latent_packet import PACKET_BYTES, decode_packet
+from robojudo.video.latent_packet import MAX_PACKET_BYTES, decode_packet
 from robojudo.video.latent_transport import LatestTcpReceiver
 
 
@@ -25,6 +25,7 @@ class LatentCtrl(Controller):
         self.tcp_session = -1
         self.source_session = None
         self.z = None
+        self.root_position = self.root_quaternion = None
         self.frame_id = -1
         self.source_frame_id = -1
         self.sample_time = None
@@ -71,6 +72,7 @@ class LatentCtrl(Controller):
         self.play_time = 0.0
         self.ended = False
         self.person_lost = False
+        self.root_position = self.root_quaternion = None
         if self.zs is not None:
             self.frame_id = 0
             self.z = self.zs[0].copy()
@@ -90,7 +92,7 @@ class LatentCtrl(Controller):
     def _poll_socket(self):
         while True:
             try:
-                packet = self.socket.recv(PACKET_BYTES + 1)
+                packet = self.socket.recv(MAX_PACKET_BYTES + 1)
             except BlockingIOError:
                 break
             try:
@@ -103,6 +105,7 @@ class LatentCtrl(Controller):
                 self.source_session = item.session_id
                 self.frame_id = -1
                 self.z = None
+                self.root_position = self.root_quaternion = None
                 self.person_lost = False
             if item.sequence <= self.frame_id:
                 if item.eof and item.sequence == self.frame_id:
@@ -110,6 +113,7 @@ class LatentCtrl(Controller):
                 continue
             if item.person_lost:
                 self.z = None
+                self.root_position = self.root_quaternion = None
                 self.frame_id = item.sequence
                 self.source_frame_id = item.source_frame_id
                 self.sample_time = item.sample_time
@@ -123,6 +127,7 @@ class LatentCtrl(Controller):
             if not np.isclose(np.linalg.norm(item.z), 16.0, atol=1e-3):
                 continue
             self.z = item.z
+            self.root_position, self.root_quaternion = item.root_position, item.root_quaternion
             self.person_lost = False
             self.frame_id = item.sequence
             self.source_frame_id = item.source_frame_id
@@ -211,7 +216,9 @@ class LatentCtrl(Controller):
                 "person_lost": self.person_lost,
                 "frame_id": self.frame_id, "age": age, "capture_time": self.capture_time,
                 "produced_time": self.produced_time, "sample_time": self.sample_time,
-                "source_frame_id": self.source_frame_id, "session_id": self.source_session}
+                "source_frame_id": self.source_frame_id, "session_id": self.source_session,
+                "root_position": None if not valid or self.root_position is None else self.root_position.copy(),
+                "root_quaternion": None if not valid or self.root_quaternion is None else self.root_quaternion.copy()}
 
     def post_step_callback(self, commands=None):
         if self.zs is not None and self.playing and not self.ended:

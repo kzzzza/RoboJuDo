@@ -47,9 +47,9 @@ class MujocoEnv(Environment):
         )
         self.viewer = None
         if cfg_env.render:
-            import mujoco_viewer
+            from robojudo.environment.utils.mujoco_viewer_compat import MujocoViewer
 
-            self.viewer = mujoco_viewer.MujocoViewer(
+            self.viewer = MujocoViewer(
                 self.model,
                 self.data,
                 width=1200,

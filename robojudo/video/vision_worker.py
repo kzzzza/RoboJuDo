@@ -81,6 +81,12 @@ class VisionWorker:
             self.final_robot_postprocess = final_robot_postprocess
             self.adapter = source_adapter()
             self.backward = BackwardEncoder()
+        elif variant == "tcn-gru":
+            try:
+                from .model_assets import load_root_head
+            except ImportError:
+                from model_assets import load_root_head
+            self.head = load_root_head(device)
         else:
             student = self.packages / f"{variant}_pipeline"
             spec = importlib.util.spec_from_file_location("rgb_bfm_uz_head", student / "code/uz_head.py")
@@ -137,6 +143,8 @@ class VisionWorker:
         return {"vision_profile": "legacy"}
 
     def reset_stream(self):
+        self.root_head_state = None
+        self.last_root_reference = None
         self.session_id = secrets.randbits(64)
         self.samples = deque(maxlen=self.WINDOW)
         self.context = deque(maxlen=self.CONTEXT)
@@ -261,6 +269,8 @@ class VisionWorker:
         u, x = self._window_u()
         self.tcam_seconds.append(time.monotonic() - began)
         current = list(self.samples)[-count:]
+        if self.variant == "tcn-gru":
+            return self._root_results(u, count)
         if self.variant == "original":
             began = time.monotonic()
             raw, quat, prob = self._original_motion(u, x)
@@ -301,6 +311,28 @@ class VisionWorker:
         self.result_count += len(current)
         return [(sample, value, False) for sample, value in zip(current, latent)]
 
+    def _root_results(self, u, count):
+        import torch
+        new_u = torch.as_tensor(u[-count:], device=self.device, dtype=torch.float32)[None]
+        dt = torch.full(new_u.shape[:2], 1/30, device=self.device)
+        if self.root_head_state is None:
+            dt[:, 0] = 0
+        with torch.inference_mode():
+            out = self.head(new_u, dt=dt, state=self.root_head_state)
+        self.root_head_state = out["state"]
+        z = out["z"][0, -1].float().cpu().numpy().copy()
+        position = out["root_position"][0, -1].float().cpu().numpy().copy()
+        quat = out["root_quaternion_wxyz"][0, -1].float().cpu().numpy().copy()
+        if (z.shape != (256,) or not np.isfinite(z).all() or not np.isclose(np.linalg.norm(z), 16, atol=1e-3)
+                or not np.isfinite(position).all() or not np.isfinite(quat).all() or abs(np.linalg.norm(quat)-1) > 1e-3):
+            raise ValueError("Invalid TCN-GRU reference")
+        sample = self.samples[-1]
+        self.last_root_reference = (sample.index, position, quat)
+        self.last_emitted = sample.index
+        self.last_output_sample = sample
+        self.result_count += 1
+        return [(sample, z, False)]
+
     def _append(self, sample):
         self.samples.append(sample)
         self.last_sample = sample
@@ -331,12 +363,12 @@ class VisionWorker:
         if self.last_window_total and delta < self.STRIDE:
             return []
         self.last_window_total = self.total_samples
-        if self.variant != "original" and delta > self.STRIDE:
+        if self.variant not in ("original", "tcn-gru") and delta > self.STRIDE:
             # The newest four samples are useful; an older skipped batch must
             # not be replayed or silently entered into the TCN history.
             self.samples_skipped += delta - self.STRIDE
             self.tcn_history.clear()
-        count = min(delta, self.WINDOW) if self.variant == "original" and delta >= self.WINDOW else (
+        count = min(delta, self.WINDOW) if self.variant == "tcn-gru" or self.variant == "original" and delta >= self.WINDOW else (
             min(delta, self.STRIDE) if self.variant != "original" else delta)
         return self._window_results(count=count)
 
@@ -403,13 +435,15 @@ class VisionWorker:
             metrics_path: str | None, output_dir: str | None = None,
             camera_backend: str = "opencv", show_camera: bool = False,
             show_detection_box: bool = False, tcp_host: str | None = None,
-            tcp_port: int = 5541, healthcheck=None, preview=None, live_replay=False, camera_rotation=0):
+            tcp_port: int = 5541, healthcheck=None, preview=None, live_replay=False, camera_rotation=0, emit_root=False):
         if (video is None) == (camera is None):
             raise ValueError("Choose exactly one video or camera source")
         if camera is not None and output_dir:
             raise ValueError("--output-dir records finite videos only; live camera memory must stay bounded")
         if show_detection_box and (video is not None or not show_camera):
             raise ValueError("Detection boxes require a camera preview")
+        if emit_root and (self.variant != "tcn-gru" or tcp_host is not None):
+            raise ValueError("Root packets require tcn-gru over a local socket")
         raw_source = replay_video(video) if video is not None else camera_frames(
             camera, backend=camera_backend, rotation=camera_rotation)
         endpoint = Path(socket_path)
@@ -458,12 +492,21 @@ class VisionWorker:
                     if z is None:
                         continue
                     try:
+                        root_fields = {}
+                        if emit_root:
+                            if person_lost:
+                                root_fields = dict(root_position=np.zeros(3), root_quaternion=np.array([1., 0., 0., 0.]))
+                            elif self.last_root_reference is None or self.last_root_reference[0] != sample.index:
+                                raise ValueError("Root/z frame mismatch")
+                            else:
+                                _, position, quaternion = self.last_root_reference
+                                root_fields = dict(root_position=position, root_quaternion=quaternion)
                         packet = encode_packet(self.variant, sample.index, sample.captured_at, z,
                                                eof=eof, session_id=self.session_id,
                                                source_frame_id=sample.source_frame_id,
                                                sample_time=sample.sample_time,
                                                produced_time=time.monotonic(),
-                                               person_lost=person_lost)
+                                               person_lost=person_lost, **root_fields)
                         if network_sender is None:
                             sock.sendto(packet, str(endpoint))
                         else:
@@ -526,6 +569,9 @@ class VisionWorker:
                     "window_inference_p95_s": percentile(self.tcam_seconds, 95),
                     "capture_to_send_p50_s": percentile(self.capture_to_send, 50),
                     "capture_to_send_p95_s": percentile(self.capture_to_send, 95)}
+            if self.variant == "tcn-gru":
+                data["head_dtype"] = str(next(self.head.parameters()).dtype)
+                data["reference_protocol"] = "RZ03" if emit_root else "RZ02"
             data["update_interval_p50_s"] = percentile(self.send_intervals, 50)
             data["update_interval_p95_s"] = percentile(self.send_intervals, 95)
             data.update(self._extra_metrics())

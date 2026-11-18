@@ -173,7 +173,7 @@ class LatentCtrlCfg(CtrlCfg):
     z_dir: str = ""
     socket_path: str = "/tmp/robojudo_ufo_latent.sock"
     tcp_port: int = 5541
-    variant: Literal["original", "tcn", "mlp"] = "original"
+    variant: Literal["original", "tcn", "mlp", "tcn-gru"] = "original"
     control_dt: float = 0.02
     stale_seconds: float = 0.25
     max_age_seconds: float = 2.0

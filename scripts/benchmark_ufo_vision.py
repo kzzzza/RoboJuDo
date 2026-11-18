@@ -30,7 +30,8 @@ def main():
     parser.add_argument("--detector-backend", choices=("auto", "torch", "tensorrt"), default="auto")
     parser.add_argument("--accel-dir", default=str(ROOT / ".local/vision_accel"))
     parser.add_argument("--packages", default=str(ROOT / ".local/rgb_bfm"))
-    parser.add_argument("--variant", choices=("tcn", "mlp"), default="tcn")
+    parser.add_argument("--variant", choices=("tcn", "mlp", "tcn-gru"), default="tcn")
+    parser.add_argument("--emit-root", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
     directory = Path(args.output_dir).resolve()
@@ -67,7 +68,9 @@ def main():
                     packet = decode_packet(receiver.recv(4096))
                     received.append(dict(sequence=packet.sequence, source_frame_id=packet.source_frame_id,
                                          captured_at=packet.capture_time, produced_at=packet.produced_time,
-                                         eof=packet.eof, person_lost=packet.person_lost))
+                                         eof=packet.eof, person_lost=packet.person_lost,
+                                         root_position=None if packet.root_position is None else packet.root_position.tolist(),
+                                         root_quaternion=None if packet.root_quaternion is None else packet.root_quaternion.tolist()))
                 except socket.timeout:
                     continue
                 except Exception as exc:
@@ -77,7 +80,7 @@ def main():
         thread = threading.Thread(target=consume, daemon=True)
         thread.start()
         try:
-            worker.run(video=args.video, camera=None, socket_path=str(endpoint),
+            worker.run(video=args.video, camera=None, socket_path=str(endpoint), emit_root=args.emit_root,
                        metrics_path=str(directory / "metrics.json"), output_dir=str(directory),
                        live_replay=True)
         finally:

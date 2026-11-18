@@ -58,7 +58,7 @@ def main():
     parser.add_argument("--net-if", help="Explicit workstation DDS interface")
     parser.add_argument("--motion-path", help="Override the configured LAFAN G1 motion")
     parser.add_argument("--latent-dir", help="Directory containing z.npy and timestamps.npy for video-file control")
-    parser.add_argument("--latent-variant", choices=("original", "tcn", "mlp"), default="original")
+    parser.add_argument("--latent-variant", choices=("original", "tcn", "mlp", "tcn-gru"), default="original")
     parser.add_argument("--offline", action="store_true", help="Skip host driver and network checks")
     parser.add_argument("--read-only", action="store_true", help="Also receive G1 lowstate; never publish commands")
     args = parser.parse_args()

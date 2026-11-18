@@ -68,3 +68,12 @@
 - `UfoAmoPipeline` 对应 `g1_ufo_video_real_workstation_amo` 和 `g1_ufo_video_camera_amo`；统一入口通过 `--with-amo` 选择，旧 UFO-only 与 Jetson 流程不变。AMO 使用本地 `assets/models/g1/amo/` 的三个现有文件，哈希由同目录 manifest 固定；CPU TorchScript 输入 1043 维、输出 15 个腿／腰关节，手臂及手腕按名称补齐默认角和对应增益。
 - 操作：A 用 3 秒过渡到 AMO 默认姿态，Y 用 0.5 秒进入主动平衡／行走，B 先 0.5 秒减速再 0.5 秒进入 UFO；Y/X 或视觉丢失／过期回 AMO。R2 当前周期停止策略并尝试新鲜反馈下的位置保持；正常停止需重新 A→Y→B，硬件／模型故障不能按键复位。A 与等待 Y 时需要外部支撑；仿真提供明确的根部支撑夹具，AMO 接管后释放。
 - AMO 新流程清理完整历史并过滤内部 Y 事件，切换同时平滑目标和 PD 增益，只有一个 DDS 发布器。此配置启用姿态检查；原 UFO-only 配置允许躺姿的改动保留。详见 `docs/ufo_video_amo.md`。隔离 DDS 验证固定 domain 121／lo／禁用组播；不能将通信模拟或 MuJoCo 通过描述为真机站稳验收。
+
+## TCN-GRU 与 V7 全局视频控制
+
+- `--variant tcn-gru` 在旧 Pipeline 中仍只接收 z，M0 Actor 与操作保持原行为。新头严格加载 `.local/ufo_tcn_gru/` 的 RootHead、尺度、源码/权重哈希，FP32 推理；维护 14 帧 TCN 历史与 GRU/root 状态，每次只输入新增 u，人物丢失/会话切换时复位。
+- `--policy-version v7` 选择 `UfoV7Pipeline`、`UfoV7Policy`，配置 `g1_ufo_video_real_workstation_v7` / `g1_ufo_video_camera_v7`；自动启用 AMO 和 tcn-gru。模型包安装入口 `scripts/setup_ufo_v7_models.py`，保留原 ZIP 只读；所有模型、缓存、产物在项目 `.local/`，不得向 `my_data`、`my_models`、`my_modle` 写入。
+- V7 使用同帧 RZ03 原子 z/root 参考；视觉 GPU、200Hz CPU FK/冻结接触 GRU/float64 InEKF、50Hz CPU Actor 分进程。完整原始 DDS 序列不丢弃，验证过的 500Hz 毫秒设备时钟可插值到 200Hz；缺样/重复/乱序/CRC/积压均故障锁定。低接触置信度 0 保留局部 Actor 退化机制。
+- A 3s 姿态 → Y 0.5s AMO → B 0.5s 减速 → AMO 零速主动站立标定（新代号、100 连续静稳样本、最多10s）→ 固定 SE(3) 参考对齐 → 0.5s V7。视频200ms失效或 Y/X 回 AMO，重新 B 才接管；R2 后重新 A→Y→B。模型/通信故障不能按键解除。接管时不能再清空估计器。
+- 481维观测及4帧历史对照原包运行器；原始 IMU 比力不减重力，估计与局部反馈同一快照。Actor 已带归一化，按 manifest 缩放到绝对目标，只有实际发送成功、混合和限幅后的目标才能回写动作历史。
+- V7 只读预检 `scripts/check_ufo_v7.py --net-if <网卡> --read-only` 不创建命令发布器、不释放运控。只有设备时基/采样完整性及估计P99<5ms、控制P99<20ms、所用估计年龄≤20ms通过，才产生绑定网卡/模型、一小时有效的 real 准入文件。CPU 环/视觉独立性能核，预热视觉后才启动控制。详见 `docs/ufo_video_v7.md` 及其验收记录；短时链路通过不代表模型持续站稳。

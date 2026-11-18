@@ -29,3 +29,5 @@ pipeline_registry.add("RlMultiPolicyPipeline", ".rl_multi_policy_pipeline")
 pipeline_registry.add("RlLocoMimicPipeline", ".rl_loco_mimic_pipeline")
 pipeline_registry.add("UfoM0Pipeline", ".ufo_m0_pipeline")
 pipeline_registry.add("UfoAmoPipeline", ".ufo_amo_pipeline")
+
+pipeline_registry.add("UfoV7Pipeline", ".ufo_v7_pipeline")

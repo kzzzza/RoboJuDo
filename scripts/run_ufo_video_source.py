@@ -1,6 +1,7 @@
 """Run RGB-BFM inference and feed LatentCtrl locally or over an SSH tunnel."""
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -19,7 +20,8 @@ def main():
     parser.add_argument("--show-camera", action="store_true", help="Open an RGB preview; q/Esc closes it")
     parser.add_argument("--show-detection-box", action="store_true",
                         help="Draw the selected person detector box in the RGB preview")
-    parser.add_argument("--variant", choices=("original", "tcn", "mlp"), required=True)
+    parser.add_argument("--variant", choices=("original", "tcn", "mlp", "tcn-gru"), required=True)
+    parser.add_argument("--emit-root", action="store_true", help="Send atomic RZ03 z/root references (local socket only)")
     parser.add_argument("--packages", default=".local/rgb_bfm")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--vision-profile", choices=("auto", "legacy", "low-latency"), default="auto",
@@ -29,6 +31,7 @@ def main():
     parser.add_argument("--accel-dir", default=".local/vision_accel")
     parser.add_argument("--check-runtime", action="store_true",
                         help="Load/check the selected models and backend, then exit without camera/socket access")
+    parser.add_argument("--ready-file", help="Signal model warmup completion before waiting for the local control socket")
     parser.add_argument("--socket", default="/tmp/robojudo_ufo_latent.sock")
     parser.add_argument("--ssh-target", help="Jetson SSH destination, e.g. user@robot; forward z over SSH")
     parser.add_argument("--tcp-port", type=int, default=5541, help="Loopback port on both SSH endpoints")
@@ -37,6 +40,8 @@ def main():
     args = parser.parse_args()
     if args.show_detection_box and (args.camera is None or not args.show_camera):
         parser.error("--show-detection-box requires --camera and --show-camera")
+    if args.emit_root and (args.variant != "tcn-gru" or args.ssh_target):
+        parser.error("--emit-root requires tcn-gru and a local socket")
     if args.ssh_target and args.ssh_target.startswith("-"):
         parser.error("--ssh-target must be a host or user@host")
     if not 1 <= args.tcp_port <= 65535:
@@ -56,6 +61,10 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault(variable, str(directory))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "robojudo/video"))
+    if args.emit_root:
+        os.environ["OPENBLAS_NUM_THREADS"]="1"
+        from cpu_affinity import pin_cpu
+        pin_cpu("vision")
     from vision_worker import VisionWorker
 
     tunnel = None
@@ -85,7 +94,7 @@ def main():
 
         fast = args.vision_profile == "low-latency" or (
             args.vision_profile == "auto" and args.camera is not None
-            and args.variant in ("tcn", "mlp") and args.device.startswith("cuda"))
+            and args.variant in ("tcn", "mlp", "tcn-gru") and args.device.startswith("cuda"))
         if fast:
             from vision_fast import FastVisionWorker
 
@@ -97,10 +106,16 @@ def main():
         if args.check_runtime:
             print(f"Vision runtime ready: {args.variant}, {args.vision_profile}", flush=True)
             return
+        if args.ready_file:
+            ready=Path(args.ready_file)
+            ready.parent.mkdir(parents=True,exist_ok=True)
+            temporary=ready.with_suffix(".tmp")
+            temporary.write_text(json.dumps(dict(variant=args.variant,ready_at=time.monotonic())))
+            temporary.replace(ready)
         count = worker.run(video=args.video, camera=args.camera, socket_path=args.socket,
                            metrics_path=args.metrics_json, output_dir=args.output_dir,
                            camera_backend=args.camera_backend, show_camera=args.show_camera,
-                           camera_rotation=args.camera_rotate,
+                           camera_rotation=args.camera_rotate, emit_root=args.emit_root,
                            show_detection_box=args.show_detection_box,
                            preview=preview,
                            tcp_host="127.0.0.1" if tunnel is not None else None,

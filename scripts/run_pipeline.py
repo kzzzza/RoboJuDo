@@ -29,7 +29,7 @@ def parse_args():
     parser.add_argument("--record-video", default=None, metavar="PATH", help="Record a headless MP4")
     parser.add_argument("--video-content", choices=("actual", "comparison"), default="actual")
     parser.add_argument("--latent-dir", help="Directory with z.npy and timestamps.npy for a video-file config")
-    parser.add_argument("--latent-variant", choices=("original", "tcn", "mlp"), default="original")
+    parser.add_argument("--latent-variant", choices=("original", "tcn", "mlp", "tcn-gru"), default=None)
     parser.add_argument("--latent-socket", default="/tmp/robojudo_ufo_latent.sock")
     parser.add_argument("--latent-port", type=int, default=5541,
                         help="Jetson loopback TCP port for SSH-forwarded video z")
@@ -54,6 +54,9 @@ def main():
     config_manager = ConfigManager(config_name=args.config)
 
     cfg = config_manager.get_cfg()
+    args.latent_variant = args.latent_variant or ("tcn-gru" if cfg.pipeline_type == "UfoV7Pipeline" else "original")
+    if cfg.pipeline_type == "UfoV7Pipeline" and args.latent_variant != "tcn-gru":
+        raise ValueError("V7 requires tcn-gru references")
     if args.net_if:
         if not hasattr(cfg.env, "unitree"):
             raise ValueError("--net-if requires a Unitree environment")
@@ -76,7 +79,7 @@ def main():
             if args.video_content == "comparison":
                 raise ValueError("Video z has no reference qpos; use --video-content actual")
     if args.record_video or args.show_reference:
-        if cfg.env.env_type != "MujocoEnv":
+        if cfg.env.env_type not in ("MujocoEnv", "V7MujocoEnv"):
             raise ValueError("Reference visualization and video recording require MujocoEnv")
         cfg.env.video_path = args.record_video
         cfg.env.video_content = args.video_content
@@ -127,7 +130,7 @@ def main():
     except KeyboardInterrupt:
         logger.info("Interrupted; finalizing simulation outputs")
     finally:
-        stop_before_report = cfg.pipeline_type == "UfoAmoPipeline"
+        stop_before_report = cfg.pipeline_type in ("UfoAmoPipeline", "UfoV7Pipeline")
         try:
             if stop_before_report:
                 # Finalize the dual-policy state and fresh-feedback hold before
@@ -168,6 +171,7 @@ def main():
                     "configured_hz": pipeline.freq, "cycles": cycle_count,
                     "elapsed_s": time.monotonic() - started_at,
                     "compute_p95_s": float(np.percentile(cycle_times, 95)) if cycle_times else None,
+                    "compute_p99_s": float(np.percentile(cycle_times, 99)) if cycle_times else None,
                     "compute_p95_scope": "last 4096 cycles",
                     "compute_max_s": full_compute_max if cycle_count else None,
                     "overrun_count": overrun_count,

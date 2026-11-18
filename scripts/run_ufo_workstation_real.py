@@ -49,8 +49,9 @@ def checked(command, log, environment):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--net-if", required=True, help="Workstation Ethernet/Wi-Fi interface, not Jetson's eth0")
+    parser.add_argument("--policy-version", choices=("m0", "v7"), default="m0")
     parser.add_argument("--with-amo", action="store_true", help="A: pose, Y: AMO walking/balance, B: UFO")
-    parser.add_argument("--variant", choices=("tcn", "mlp", "original"), default="tcn")
+    parser.add_argument("--variant", choices=("tcn", "mlp", "original", "tcn-gru"), default=None)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--camera-backend", choices=("opencv", "k4a"), default="opencv")
     parser.add_argument("--camera-rotate", type=int, choices=(0, 90, 180, 270), default=0)
@@ -66,7 +67,12 @@ def main():
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--show-detection-box", action="store_true")
     args = parser.parse_args()
-    config = CONFIG + "_amo" if args.with_amo else CONFIG
+    args.variant = args.variant or ("tcn-gru" if args.policy_version == "v7" else "tcn")
+    if args.policy_version == "v7":
+        if args.variant != "tcn-gru":
+            parser.error("V7 requires --variant tcn-gru")
+        args.with_amo = True
+    config = CONFIG + ("_v7" if args.policy_version == "v7" else "_amo" if args.with_amo else "")
     if os.environ.get("UFO_REAL_ROBOT_OK") != "1":
         parser.error("Real control requires UFO_REAL_ROBOT_OK=1; use check_ufo_m0_real.py for read-only checks")
     if args.no_preview and args.show_detection_box:
@@ -94,6 +100,8 @@ def main():
                         "YOLO_CONFIG_DIR": str(ROOT / ".local/video_runtime"),
                         "MPLCONFIGDIR": str(ROOT / ".local/video_runtime"),
                         "PYAV_LOGGING": "off", "YOLO_AUTOINSTALL": "false"})
+    if args.policy_version == "v7":
+        environment["OPENBLAS_NUM_THREADS"] = "1"
     socket_path = Path(f"/tmp/robojudo_workstation_{os.getpid()}.sock")
     preflight_log = output / "preflight.log"
     control_log = output / "control.log"
@@ -104,6 +112,8 @@ def main():
     try:
         # Verify all required files/dependencies before releasing built-in motion control.
         for variant in dict.fromkeys(("original", args.variant)):
+            if variant == "tcn-gru":
+                continue
             checked([vision_python, str(packages / f"{variant}_pipeline/pipeline.py"), "--verify"],
                     preflight_log, environment)
         checked([vision_python, "-c", "import torch, torchvision, cv2, timm, av, ultralytics, lap; "
@@ -114,10 +124,37 @@ def main():
                  "--device", args.device, "--vision-profile", args.vision_profile,
                  "--hmr-backend", args.hmr_backend, "--detector-backend", args.detector_backend,
                  "--accel-dir", str(ROOT / args.accel_dir), "--check-runtime"], preflight_log, environment)
-        checked([control_python, str(ROOT / "scripts/check_ufo_m0_real.py"), "--config", config,
-                 "--net-if", args.net_if, "--latent-variant", args.variant, "--read-only"],
-                preflight_log, environment)
+        if args.policy_version == "v7":
+            checked([control_python, str(ROOT / "scripts/check_ufo_v7.py"), "--net-if", args.net_if, "--read-only"], preflight_log, environment)
+        else:
+            checked([control_python, str(ROOT / "scripts/check_ufo_m0_real.py"), "--config", config,
+                     "--net-if", args.net_if, "--latent-variant", args.variant, "--read-only"],
+                    preflight_log, environment)
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
+            command = [vision_python, str(ROOT / "scripts/run_ufo_video_source.py"),
+                       "--camera", str(args.camera), "--camera-backend", args.camera_backend,
+                       "--variant", args.variant, "--packages", str(packages), "--device", args.device,
+                       "--socket", str(socket_path), "--metrics-json", str(output / "vision_metrics.json")]
+            command += ["--camera-rotate", str(args.camera_rotate),
+                        "--vision-profile", args.vision_profile, "--hmr-backend", args.hmr_backend,
+                        "--detector-backend", args.detector_backend,
+                        "--accel-dir", str(ROOT / args.accel_dir)]
+            if args.policy_version == "v7":
+                command.append("--emit-root")
+            if not args.no_preview:
+                command.append("--show-camera")
+            if args.show_detection_box:
+                command.append("--show-detection-box")
+            if args.policy_version == "v7":
+                ready=output/"vision-ready.json"
+                command += ["--ready-file",str(ready)]
+                vision = subprocess.Popen(command,cwd=ROOT,env=environment,stdout=vision_file,
+                                          stderr=subprocess.STDOUT,start_new_session=True)
+                until=time.monotonic()+60
+                while not ready.exists():
+                    if vision.poll() is not None or time.monotonic()>until:
+                        raise RuntimeError(f"Vision warmup failed:\n{vision_log.read_text(errors='replace')[-4000:]}")
+                    time.sleep(.05)
             control = subprocess.Popen([
                 control_python, str(ROOT / "scripts/run_pipeline.py"), "-c", config,
                 "--net-if", args.net_if, "--latent-variant", args.variant,
@@ -130,20 +167,9 @@ def main():
                 if time.monotonic() > deadline:
                     raise TimeoutError("G1 control did not become ready within 40 seconds")
                 time.sleep(0.05)
-            command = [vision_python, str(ROOT / "scripts/run_ufo_video_source.py"),
-                       "--camera", str(args.camera), "--camera-backend", args.camera_backend,
-                       "--variant", args.variant, "--packages", str(packages), "--device", args.device,
-                       "--socket", str(socket_path), "--metrics-json", str(output / "vision_metrics.json")]
-            command += ["--camera-rotate", str(args.camera_rotate),
-                        "--vision-profile", args.vision_profile, "--hmr-backend", args.hmr_backend,
-                        "--detector-backend", args.detector_backend,
-                        "--accel-dir", str(ROOT / args.accel_dir)]
-            if not args.no_preview:
-                command.append("--show-camera")
-            if args.show_detection_box:
-                command.append("--show-detection-box")
-            vision = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=vision_file,
-                                      stderr=subprocess.STDOUT, start_new_session=True)
+            if vision is None:
+                vision = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=vision_file,
+                                          stderr=subprocess.STDOUT, start_new_session=True)
             print(f"Workstation {args.variant} -> G1 DDS on {args.net_if}; A: pose, "
                   + ("Y: AMO, " if args.with_amo else "") + "B: track, R2: stop", flush=True)
             print(f"Logs: {output}", flush=True)
@@ -158,7 +184,7 @@ def main():
                         vision_failed = True
                         report.update(vision_failed=True, vision_failure_exit=vision_code)
                         print(f"Vision failed ({vision_code}); keeping AMO control alive. "
-                              "UFO returns to AMO at the 5s visual-age limit. Ctrl+C exits.\n"
+                              "UFO returns to AMO at its configured visual-age limit. Ctrl+C exits.\n"
                               + vision_log.read_text(errors="replace")[-2000:], flush=True)
                 time.sleep(0.1)
             for name, process, log in (("control", control, control_log), ("vision", vision, vision_log)):

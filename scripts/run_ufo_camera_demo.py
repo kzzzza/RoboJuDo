@@ -30,7 +30,8 @@ def _last_lines(path: Path) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--variant", choices=("original", "tcn", "mlp"), default="tcn")
+    parser.add_argument("--variant", choices=("original", "tcn", "mlp", "tcn-gru"), default=None)
+    parser.add_argument("--policy-version", choices=("m0", "v7"), default="m0")
     parser.add_argument("--with-amo", action="store_true", help="Sim keys A/Y/B, space=R2; arrows=walk, J/L=turn")
     parser.add_argument("--camera", type=int, default=0, help="Azure Kinect device index")
     parser.add_argument("--camera-backend", choices=("k4a", "opencv"), default="k4a")
@@ -49,6 +50,11 @@ def main():
     parser.add_argument("--show-detection-box", action="store_true",
                         help="Draw the selected person detector box in Camera RGB")
     args = parser.parse_args()
+    args.variant = args.variant or ("tcn-gru" if args.policy_version == "v7" else "tcn")
+    if args.policy_version == "v7":
+        if args.variant != "tcn-gru":
+            parser.error("V7 requires --variant tcn-gru")
+        args.with_amo = True
     if args.show_detection_box and args.no_preview:
         parser.error("--show-detection-box requires the camera preview")
 
@@ -63,7 +69,7 @@ def main():
     control_metrics = output / "control_metrics.json"
     vision_metrics = output / "vision_metrics.json"
     control_cmd = [str(root / args.control_python), str(root / "scripts/run_pipeline.py"),
-                   "-c", "g1_ufo_video_camera_amo" if args.with_amo else "g1_ufo_video_camera",
+                   "-c", "g1_ufo_video_camera_v7" if args.policy_version == "v7" else "g1_ufo_video_camera_amo" if args.with_amo else "g1_ufo_video_camera",
                    "--latent-variant", args.variant,
                    "--latent-socket", str(socket_path), "--metrics-json", str(control_metrics)]
     if args.max_steps is not None:
@@ -77,15 +83,29 @@ def main():
                   "--detector-backend", args.detector_backend,
                   "--accel-dir", str(root / args.accel_dir),
                   "--metrics-json", str(vision_metrics)]
+    if args.policy_version == "v7":
+        vision_cmd.append("--emit-root")
+        vision_cmd += ["--ready-file",str(output/"vision-ready.json")]
     if not args.no_preview:
         vision_cmd.append("--show-camera")
     if args.show_detection_box:
         vision_cmd.append("--show-detection-box")
 
     control = vision = None
+    environment=os.environ.copy()
+    if args.policy_version == "v7":
+        environment.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1",PYTHONDONTWRITEBYTECODE="1")
     try:
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
-            control = subprocess.Popen(control_cmd, cwd=root, stdout=control_file,
+            if args.policy_version == "v7":
+                vision=subprocess.Popen(vision_cmd,cwd=root,env=environment,stdout=vision_file,
+                    stderr=subprocess.STDOUT,start_new_session=True)
+                until=time.monotonic()+60
+                while not (output/"vision-ready.json").exists():
+                    if vision.poll() is not None or time.monotonic()>until:
+                        raise RuntimeError(f"Vision warmup failed:\n{_last_lines(vision_log)}")
+                    time.sleep(.05)
+            control = subprocess.Popen(control_cmd, cwd=root, env=environment, stdout=control_file,
                                        stderr=subprocess.STDOUT, start_new_session=True)
             deadline = time.monotonic() + 30
             while not socket_path.exists():
@@ -94,9 +114,17 @@ def main():
                 if time.monotonic() > deadline:
                     raise TimeoutError("MuJoCo did not create the latent socket within 30 seconds")
                 time.sleep(0.05)
-            vision = subprocess.Popen(vision_cmd, cwd=root, stdout=vision_file,
-                                      stderr=subprocess.STDOUT, start_new_session=True)
+            if vision is None:
+                vision = subprocess.Popen(vision_cmd, cwd=root, env=environment, stdout=vision_file,
+                                          stderr=subprocess.STDOUT, start_new_session=True)
             print(f"Camera RGB + MuJoCo: {args.variant}; press q/Esc in Camera RGB or Ctrl+C to stop", flush=True)
+            if args.with_amo:
+                print(f"Control: {args.policy_version.upper()} + AMO; A: 3s pose -> Y: AMO -> B: "
+                      + ("calibrate then V7" if args.policy_version == "v7" else "UFO")
+                      + "; Y/X: AMO; Space: stop", flush=True)
+            else:
+                print("Control: M0 only; press R to enable video tracking. "
+                      "Use --policy-version v7 for A -> Y -> B.", flush=True)
             print(f"Logs: {output}", flush=True)
             while True:
                 if vision.poll() is not None:

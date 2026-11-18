@@ -39,7 +39,8 @@ class UnitreeG1DdsEnv(Environment):
         try:
             self._reader = G1StateReader(
                 cfg_env.unitree.net_if, domain_id=cfg_env.dds_domain_id,
-                feedback_timeout_s=cfg_env.feedback_timeout_s, topic=cfg_env.unitree.lowstate_topic)
+                feedback_timeout_s=cfg_env.feedback_timeout_s, topic=cfg_env.unitree.lowstate_topic,
+                preserve_sensors=getattr(cfg_env, "v7_sensor_stream", False))
             self.self_check()
             from unitree_sdk2py.core.channel import ChannelPublisher
             from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
@@ -106,6 +107,8 @@ class UnitreeG1DdsEnv(Environment):
         if self._closed or not self.enabled:
             return False
         state = self._reader.latest()
+        if not hold and getattr(self._reader,"sensor_stream_fault",None):
+            raise G1DdsError(self._reader.sensor_stream_fault)
         cmd = self._new_command()
         cmd.mode_pr = 0
         cmd.mode_machine = state.mode_machine
@@ -120,6 +123,8 @@ class UnitreeG1DdsEnv(Environment):
         cmd.crc = self._crc.Crc(cmd)
         # Recheck after packing/CRC; never submit a late policy result.
         self._reader.latest()
+        if not hold and getattr(self._reader,"sensor_stream_fault",None):
+            raise G1DdsError(self._reader.sensor_stream_fault)
         now = time.monotonic()
         if not hold and (self._cycle_started is None
                          or now - self._cycle_started > self.cfg_env.command_timeout_s):
