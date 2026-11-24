@@ -30,7 +30,7 @@ def main():
     parser.add_argument("--detector-backend", choices=("auto", "torch", "tensorrt"), default="auto")
     parser.add_argument("--accel-dir", default=str(ROOT / ".local/vision_accel"))
     parser.add_argument("--packages", default=str(ROOT / ".local/rgb_bfm"))
-    parser.add_argument("--variant", choices=("tcn", "mlp", "tcn-gru"), default="tcn")
+    parser.add_argument("--variant", choices=("tcn", "tcn-gru"), default="tcn")
     parser.add_argument("--emit-root", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()

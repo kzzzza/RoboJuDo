@@ -1,5 +1,6 @@
 """Workstation routing and preflight must never silently fall back to Jetson."""
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -15,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_script(name):
+    modules = {"run_ufo_workstation_real": "workstation", "run_ufo_camera_demo": "camera", "run_ufo_video_source": "source", "check_ufo_v8": "heading_preflight"}
+    if name in modules:
+        return importlib.import_module("robojudo.deploy." + modules[name])
     spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -179,7 +183,7 @@ class WorkstationCliTests(unittest.TestCase):
         cfg = ConfigManager("g1_ufo_video_real_workstation_amo").get_cfg()
         cfg.env.unitree.net_if = "lo"
         events = []
-        pipeline = SimpleNamespace(timestep=0, _video_mode=True, video_metrics=[], freq=50,
+        pipeline = SimpleNamespace(stop_before_report=True, timestep=0, _video_mode=True, video_metrics=[], freq=50,
             real_state="STOPPED", _fault_stop=False, stop_reason="runner exit",
             prepare=Mock(), counts={"video_policy_steps": 0},
             metrics=lambda: events.append("metrics") or {},

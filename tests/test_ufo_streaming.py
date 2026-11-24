@@ -109,10 +109,10 @@ class StreamingTests(unittest.TestCase):
     def test_student_heads_keep_correct_history(self):
         torch.manual_seed(2)
         u = np.random.default_rng(2).standard_normal((54, 1024)).astype(np.float32)
-        for kind in ("causal_tcn", "mlp"):
+        for kind in ("causal_tcn",):
             head = module.UZHead(kind=kind, width=32, dilations=(1, 2, 4), dropout=0).eval()
             worker = object.__new__(VisionWorker)
-            worker.variant = "tcn" if kind == "causal_tcn" else "mlp"
+            worker.variant = "tcn" if kind == "causal_tcn" else "tcn-gru"
             worker.torch = torch
             worker.device = "cpu"
             worker.head = head
@@ -135,40 +135,10 @@ class StreamingTests(unittest.TestCase):
                 np.testing.assert_allclose(np.stack([row[1] for row in result]), reference,
                                            atol=2e-5, rtol=2e-5)
 
-    def test_original_waits_for_right_context_and_emits_once(self):
-        worker = object.__new__(VisionWorker)
-        worker.original_raw = deque(maxlen=120)
-        worker.original_first = 46
-        worker.last_emitted = -1
-        worker.backend_seconds = deque(maxlen=10)
-        worker.result_count = 0
-        worker.robot_spec = object()
-        worker.final_robot_postprocess = lambda raw, *args, **kwargs: raw
-        worker.adapter = SimpleNamespace(observations=lambda s, t: (
-            np.zeros((len(t), 64), np.float32), np.zeros((len(t), 463), np.float32)))
-        worker.backward = SimpleNamespace(encode=lambda state, priv: np.tile(
-            np.r_[16., np.zeros(255)].astype(np.float32), (len(state), 1)))
-
-        def append(start, stop):
-            for i in range(start, stop):
-                sample = Sample(i, i, i / 30, float(i + 1), np.zeros(1024, np.float32))
-                worker.original_raw.append((sample, np.zeros(38, np.float32),
-                                            np.array([1., 0., 0., 0.], np.float32),
-                                            np.zeros(2, np.float32)))
-
-        append(0, 89)
-        self.assertEqual(worker._original_ready(), [])
-        append(89, 90)
-        self.assertEqual([row[0].index for row in worker._original_ready()], list(range(46, 58)))
-        append(90, 102)
-        self.assertEqual([row[0].index for row in worker._original_ready()], list(range(58, 70)))
-        self.assertEqual(worker._original_ready(), [])
-        self.assertEqual([row[0].index for row in worker._original_ready(final=True)],
-                         list(range(70, 102)))
 
     def test_late_capture_runs_one_window_not_every_missing_sample(self):
         worker = object.__new__(VisionWorker)
-        worker.variant = "original"
+        worker.variant = "tcn-gru"
         feature = np.zeros(1024, np.float32)
         worker.samples = deque((Sample(i, i, i / 30, float(i + 1), feature)
                                 for i in range(50)), maxlen=50)
@@ -185,7 +155,7 @@ class StreamingTests(unittest.TestCase):
 
     def test_twenty_fps_frame_never_fills_an_earlier_sample(self):
         worker = object.__new__(VisionWorker)
-        worker.variant = "mlp"
+        worker.variant = "tcn-gru"
         feature = np.zeros(1024, np.float32)
         worker.samples = deque(maxlen=50)
         worker.last_sample = None

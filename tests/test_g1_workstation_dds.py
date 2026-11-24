@@ -106,8 +106,8 @@ class G1DdsTests(unittest.TestCase):
         time.sleep(0.03)
         self.assertEqual(len(env._publisher.commands), 1, "No background resend is allowed")
 
-    def test_v7_stream_fault_blocks_policy_but_holds_new_valid_feedback(self):
-        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v7").get_cfg().env
+    def test_raw_stream_fault_blocks_policy_but_holds_new_valid_feedback(self):
+        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg().env
         self.cfg.unitree.net_if = "lo"
         env = self.environment()
         env.update()
@@ -246,6 +246,21 @@ class G1DdsTests(unittest.TestCase):
             env.step(env.dof_pos)
         self.assertFalse(env.send_hold())
         self.assertEqual(len(env._publisher.commands), before)
+
+    def test_v8_accepts_108ms_feedback_but_blocks_target_and_hold_after_200ms(self):
+        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg().env
+        self.cfg.unitree.net_if = "lo"
+        env = self.environment()
+        snapshot = env._reader.latest()
+        env._reader.clock = lambda: snapshot.received_at + 0.108
+        env.update()
+        env.step(env.dof_pos)
+        self.assertEqual(len(env._publisher.commands), 1)
+        env._reader.clock = lambda: snapshot.received_at + 0.201
+        with self.assertRaisesRegex(G1DdsError, "stale"):
+            env.step(env.dof_pos)
+        self.assertFalse(env.send_hold())
+        self.assertEqual(len(env._publisher.commands), 1)
 
     def test_write_failure_latches_fault_but_fresh_hold_is_available(self):
         env = self.environment()

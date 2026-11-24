@@ -58,21 +58,6 @@ class FastTimelineTests(unittest.TestCase):
         torch.testing.assert_close(context_at_output[1][0], torch.full((1024,), 1.5))
         self.assertEqual(len(worker.context), 1)  # context cadence is independent of output cadence
 
-    def test_held_gap_features_keep_original_capture_time_and_process_all_new_tokens(self):
-        worker = bare_worker(window=4)
-        for index in range(4):
-            worker._consume(frame(index), torch.full((1024,), float(index)))
-        counts = []
-        worker._window_results = lambda count: counts.append(count) or []
-        worker._consume(frame(6), torch.full((1024,), 6.))
-        self.assertEqual(counts, [3])
-        self.assertEqual(worker.gap_samples, 2)
-        self.assertEqual([sample.source_frame_id for sample in worker.samples], [3, 3, 3, 6])
-        self.assertEqual([sample.captured_at for sample in worker.samples][:-1], [frame(3).captured_at] * 3)
-        self.assertEqual(worker.samples_skipped, 0)
-        before = list(worker.samples)
-        self.assertEqual(worker._consume(frame(7, 5.999 / 30), torch.zeros(1024)), [])
-        self.assertEqual([s.index for s in worker.samples], [s.index for s in before])
 
     def test_large_gap_restarts_warmup_and_history(self):
         worker = bare_worker(window=4)
@@ -135,28 +120,6 @@ class FastTimelineTests(unittest.TestCase):
 
 
 class IncrementalHeadTests(unittest.TestCase):
-    def test_mlp_emits_only_latest_sample_and_matches_pointwise_reference(self):
-        path = Path(__file__).resolve().parents[1] / ".local/rgb_bfm/mlp_pipeline/code/uz_head.py"
-        if not path.exists():
-            self.skipTest("Local MLP package unavailable")
-        spec = importlib.util.spec_from_file_location("test_fast_mlp", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        torch.manual_seed(19)
-        values = torch.randn(50, 1024)
-        worker = bare_worker()
-        worker.variant = "mlp"
-        worker.head = module.UZHead(kind="mlp", width=32, dropout=0).eval()
-        worker._start_event = lambda: None
-        worker._window_u = lambda: (values, None)
-        worker.samples.append(Sample(49, 49, 49 / 30, 1001., values[-1]))
-        with torch.inference_mode():
-            expected = worker.head(values[None])[0, -1].numpy()
-        for count in (1, 2, 50):
-            result = FastVisionWorker._window_results(worker, count=count)
-            self.assertEqual(len(result), 1)
-            np.testing.assert_allclose(result[0][1], expected, atol=3e-6)
-        self.assertFalse(worker.tcn_history)
 
     def test_invalid_z_is_rejected_before_packet_production(self):
         worker = bare_worker()

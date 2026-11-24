@@ -24,9 +24,9 @@ class CameraStartupTests(unittest.TestCase):
                 patch.object(sys, "argv", [str(SCRIPT), "--camera", "0", "--variant", "tcn",
                                            "--vision-profile", profile, "--show-camera", "--show-detection-box", *extra]), \
                 patch.dict(sys.modules, {
-                    "vision_worker": SimpleNamespace(VisionWorker=worker_class),
-                    "vision_fast": SimpleNamespace(FastVisionWorker=fast_class),
-                    "vision_source": SimpleNamespace(CameraPreview=preview_class),
+                    "robojudo.video.vision_worker": SimpleNamespace(VisionWorker=worker_class),
+                    "robojudo.video.vision_fast": SimpleNamespace(FastVisionWorker=fast_class),
+                    "robojudo.video.vision_source": SimpleNamespace(CameraPreview=preview_class),
                 }), patch.dict(os.environ):
             os.environ.pop("PYAV_LOGGING", None)
             cli.main()
@@ -81,9 +81,8 @@ class CameraStartupTests(unittest.TestCase):
         fast_worker.run.assert_called_once()
         preview.close.assert_called_once_with()
 
-    def test_auto_preserves_file_original_and_cpu_paths(self):
+    def test_auto_preserves_file_and_cpu_paths(self):
         for arguments in (["--video", "example.mp4", "--variant", "tcn"],
-                          ["--camera", "0", "--variant", "original"],
                           ["--camera", "0", "--variant", "tcn", "--device", "cpu"]):
             with self.subTest(arguments=arguments), TemporaryDirectory() as directory, chdir(directory):
                 spec = importlib.util.spec_from_file_location("legacy_video_cli", SCRIPT)
@@ -93,8 +92,8 @@ class CameraStartupTests(unittest.TestCase):
                 fast = Mock(side_effect=AssertionError("unexpected accelerated worker"))
                 with patch.object(sys, "argv", [str(SCRIPT), *arguments]), \
                         patch.object(sys, "path", sys.path.copy()), patch.dict(os.environ), \
-                        patch.dict(sys.modules, {"vision_worker": SimpleNamespace(VisionWorker=legacy),
-                                                 "vision_fast": SimpleNamespace(FastVisionWorker=fast)}):
+                        patch.dict(sys.modules, {"robojudo.video.vision_worker": SimpleNamespace(VisionWorker=legacy),
+                                                 "robojudo.video.vision_fast": SimpleNamespace(FastVisionWorker=fast)}):
                     cli.main()
                 legacy.assert_called_once()
                 fast.assert_not_called()

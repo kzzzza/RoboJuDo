@@ -1,7 +1,20 @@
-"""Process-local CPU selection for the opt-in V7 runtime."""
+"""Process-local CPU selection for the independent control, estimator and vision runtimes."""
 
 import os
+import logging
 from pathlib import Path
+
+
+def cpu_override(role, default=None):
+    """Version-neutral override; retain the old environment spelling for migration."""
+    key = "UFO_" + role.upper() + "_CPU"
+    if key in os.environ:
+        return os.environ[key]
+    legacy = "UFO_V7_" + role.upper() + "_CPU"
+    if legacy in os.environ:
+        logging.getLogger(__name__).warning("%s is deprecated; use %s", legacy, key)
+        return os.environ[legacy]
+    return default
 
 
 def pin_cpu(role):
@@ -13,7 +26,7 @@ def pin_cpu(role):
     if not hasattr(os, "sched_getaffinity"):
         return None
     allowed = sorted(os.sched_getaffinity(0))
-    override = os.environ.get("UFO_V7_" + role.upper() + "_CPU")
+    override = cpu_override(role)
     if override is not None:
         cpu = int(override)
         if cpu not in allowed:

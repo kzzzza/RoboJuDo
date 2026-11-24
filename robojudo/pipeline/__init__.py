@@ -30,4 +30,6 @@ pipeline_registry.add("RlLocoMimicPipeline", ".rl_loco_mimic_pipeline")
 pipeline_registry.add("UfoM0Pipeline", ".ufo_m0_pipeline")
 pipeline_registry.add("UfoAmoPipeline", ".ufo_amo_pipeline")
 
-pipeline_registry.add("UfoV7Pipeline", ".ufo_v7_pipeline")
+pipeline_registry.add("UfoV8Pipeline", ".ufo_v8_pipeline")
+
+pipeline_registry.add("UfoCFull4Pipeline", ".ufo_c_full4_pipeline")

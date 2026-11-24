@@ -72,6 +72,7 @@ class AzureKinectRGB:
         config.color_resolution = 1  # K4A_COLOR_RESOLUTION_720P
         config.depth_mode = 2  # K4A_DEPTH_MODE_NFOV_UNBINNED; proven camera configuration
         config.camera_fps = 2  # K4A_FRAMES_PER_SECOND_30
+        config.synchronized_images_only = getattr(self, "synchronized_images_only", False)
         try:
             if sdk.k4a_device_start_cameras(self.device, byref(config)) != 0:
                 raise RuntimeError("Cannot start Azure Kinect; another process may own the camera")
@@ -105,12 +106,16 @@ class AzureKinectRGB:
                     pixels = np.ctypeslib.as_array(
                         (c_uint8 * (height * stride)).from_address(buffer)
                     ).reshape(height, stride)[:, :width * 4].reshape(height, width, 4).copy()
+                    self._capture_metadata(capture, color)
                 finally:
                     sdk.k4a_image_release(color)
             finally:
                 sdk.k4a_capture_release(capture)
             return cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGB), captured_at
         raise RuntimeError("Azure Kinect did not produce an RGB frame")
+
+    def _capture_metadata(self, capture, color):
+        """Optional same-capture sensor extraction, before SDK handles are released."""
 
     def close(self):
         if self.device:

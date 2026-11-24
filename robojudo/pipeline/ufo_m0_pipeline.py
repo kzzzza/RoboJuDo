@@ -9,13 +9,14 @@ import numpy as np
 
 from robojudo.pipeline import pipeline_registry
 from robojudo.pipeline.rl_pipeline import RlPipeline
+from robojudo.pipeline.ufo_runtime import UfoRuntimeMixin
 from robojudo.utils.util_func import get_gravity_orientation
 
 logger = logging.getLogger(__name__)
 
 
 @pipeline_registry.register
-class UfoM0Pipeline(RlPipeline):
+class UfoM0Pipeline(UfoRuntimeMixin, RlPipeline):
     _video_mode = False
     INIT_STEPS = 500
     RETURN_SECONDS = 5.0
@@ -73,24 +74,6 @@ class UfoM0Pipeline(RlPipeline):
                 self.env.reborn(motion.first_qpos(), motion.first_qvel())
             self.env.update()
 
-    def _latent_ctrl(self):
-        return self.ctrl_manager.controllers["LatentCtrl"].inst
-
-    def _source_reset(self):
-        self.policy.policy.reset_reference()
-        if self._video_mode:
-            controller = self._latent_ctrl()
-            if controller.cfg_ctrl.source == "file":
-                controller.reset()
-
-    def _source_play(self, enabled: bool):
-        self.policy.policy.set_tracking_enabled(enabled)
-        if self._video_mode:
-            self._latent_ctrl().set_playing(enabled)
-
-    def _source_done(self) -> bool:
-        return self._latent_ctrl().ended if self._video_mode else self.policy.policy.motion_done
-
     def _video_sim_step(self, ctrl_data, dry_run):
         if dry_run:
             return True
@@ -108,10 +91,12 @@ class UfoM0Pipeline(RlPipeline):
             self.timestep += 1
             return True
         should_return = (source["ended"] or
-                         (self._video_seen and source.get("person_lost", False)))
+                         (self._video_seen and (source.get("person_lost", False) or not source["valid"])))
         if should_return and self._video_sim_return_start is None:
             self._video_sim_return_start = np.asarray(self.env.dof_pos, dtype=np.float32).copy()
-            self._video_sim_return_reason = "person_lost" if source.get("person_lost", False) else "ended"
+            self._video_sim_return_step = 0
+            self._video_sim_return_reason = ("person_lost" if source.get("person_lost", False)
+                                             else "ended" if source["ended"] else "stale")
             self._source_play(False)
         if self._video_sim_return_start is not None:
             self._video_sim_return_step += 1
@@ -120,7 +105,7 @@ class UfoM0Pipeline(RlPipeline):
             standing = np.asarray(self.env.dof_cfg.default_pos, dtype=np.float32)
             self.env.step((1 - alpha) * self._video_sim_return_start + alpha * standing)
             if self._video_sim_return_step >= total:
-                if self._video_sim_return_reason == "person_lost":
+                if self._video_sim_return_reason in ("person_lost", "stale"):
                     self._video_sim_waiting_person = True
                 else:
                     self.video_sim_done = True
@@ -128,8 +113,6 @@ class UfoM0Pipeline(RlPipeline):
             self.timestep += 1
             return True
         if not source["valid"]:
-            if self._video_seen:
-                raise RuntimeError("Video latent source became stale")
             # Show the initial standing pose without letting it fall while
             # the camera and visual models warm up.
             if self.env.cfg_env.render:
@@ -191,25 +174,6 @@ class UfoM0Pipeline(RlPipeline):
         self._released_after_stop = False
         self._source_play(False)
 
-    def _check_feedback(self, env_data):
-        for key, size in (("dof_pos", 29), ("dof_vel", 29), ("base_quat", 4), ("base_ang_vel", 3)):
-            values = np.asarray(env_data[key], dtype=np.float64)
-            if values.shape != (size,) or not np.all(np.isfinite(values)):
-                raise ValueError(f"Invalid real robot feedback: {key}")
-        self._feedback_valid_cycle = True
-
-    def _attitude_is_valid(self) -> bool:
-        quat = np.asarray(self.env.base_quat, dtype=np.float64)
-        if quat.shape != (4,) or not np.all(np.isfinite(quat)):
-            return False
-        norm = np.linalg.norm(quat)
-        if not np.isfinite(norm) or abs(norm - 1.0) > 0.05:
-            return False
-        gravity = np.asarray(get_gravity_orientation(quat / norm), dtype=np.float64)
-        if gravity.shape != (3,) or not np.all(np.isfinite(gravity)):
-            return False
-        return bool(np.arccos(np.clip(-gravity[2], -1.0, 1.0)) <= 1.0)
-
     def _begin_return(self):
         guard = getattr(self.env, "target_guard", None)
         last_command = getattr(guard, "last_command", None)
@@ -221,7 +185,7 @@ class UfoM0Pipeline(RlPipeline):
         self._return_step = 0
         self.real_state = "RETURNING"
         self._source_play(False)
-        logger.info("UFO M0 motion completed; returning to standing pose")
+        logger.info("UFO M0 returning to standing pose")
 
     def _video_real_step(self, env_data, ctrl_data, dry_run=False) -> bool:
         """Camera control: A stands, B tracks z, R2 stops before inference."""
@@ -290,6 +254,8 @@ class UfoM0Pipeline(RlPipeline):
                 self._source_reset()
                 self._source_play(True)
                 self.real_state = "TRACKING"
+                logger.info("UFO video Real B accepted; tracking started (reference age=%.3fs)",
+                            source.get("age", float("nan")))
                 self._previous_buttons = buttons
                 return False
             self.env.step(standing)
@@ -304,6 +270,18 @@ class UfoM0Pipeline(RlPipeline):
                 self._begin_return()
                 return self._finish_handled(ctrl_data, buttons)
             if not source["valid"]:
+                logger.warning("UFO video reference unavailable: frame=%s age=%.3fs limit=%.3fs "
+                               "idle=%.3fs idle_limit=%.3fs",
+                               source.get("frame_id"), source.get("age", float("nan")),
+                               source.get("max_age_seconds", float("nan")),
+                               source.get("idle", float("nan")), source.get("stale_seconds", float("nan")))
+                if getattr(self._latent_ctrl().cfg_ctrl, "variant", None) == "tram":
+                    logger.warning("UFO TRAM reference unavailable; returning to standing, press B after recovery")
+                    self._begin_return()
+                    # Send the last commanded target on this transition cycle;
+                    # subsequent cycles interpolate to standing without old z.
+                    self.env.step(self._return_start)
+                    return self._finish_handled(ctrl_data, buttons)
                 self._enter_stop("video latent source stale or invalid", fault=True)
                 if self._has_actuated:
                     self._send_hold()

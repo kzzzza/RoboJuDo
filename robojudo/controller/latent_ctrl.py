@@ -10,7 +10,7 @@ import numpy as np
 
 from robojudo.controller import Controller, ctrl_registry
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
-from robojudo.video.latent_packet import MAX_PACKET_BYTES, decode_packet
+from robojudo.video.latent_packet import MAX_PACKET_BYTES, TRAM_CONTROL_MAX_AGE_S, VARIANTS, decode_packet
 from robojudo.video.latent_transport import LatestTcpReceiver
 
 
@@ -20,6 +20,8 @@ class LatentCtrl(Controller):
 
     def __init__(self, cfg_ctrl: LatentCtrlCfg, env=None, device="cpu"):
         super().__init__(cfg_ctrl, env, device)
+        if cfg_ctrl.variant not in VARIANTS:
+            raise ValueError(f"Unsupported latent variant: {cfg_ctrl.variant}")
         self.socket = None
         self.tcp_receiver = None
         self.tcp_session = -1
@@ -209,12 +211,17 @@ class LatentCtrl(Controller):
         now = time.monotonic()
         age = float("inf") if self.capture_time is None else max(0.0, now - self.capture_time)
         idle = float("inf") if self.received_time is None else now - self.received_time
-        valid = self.z is not None and age <= self.cfg_ctrl.max_age_seconds and idle <= self.cfg_ctrl.stale_seconds
+        max_age = self.cfg_ctrl.max_age_seconds
+        if self.cfg_ctrl.variant == "tram":
+            max_age = min(max_age, TRAM_CONTROL_MAX_AGE_S)
+        valid = self.z is not None and age <= max_age and idle <= self.cfg_ctrl.stale_seconds
         if self.tcp_receiver is not None:
             valid = valid and self.tcp_receiver.link_ready()
         return {"z": self.z.copy() if valid else None, "valid": valid, "ended": self.ended,
                 "person_lost": self.person_lost,
                 "frame_id": self.frame_id, "age": age, "capture_time": self.capture_time,
+                "idle": idle, "max_age_seconds": max_age,
+                "stale_seconds": self.cfg_ctrl.stale_seconds,
                 "produced_time": self.produced_time, "sample_time": self.sample_time,
                 "source_frame_id": self.source_frame_id, "session_id": self.source_session,
                 "root_position": None if not valid or self.root_position is None else self.root_position.copy(),

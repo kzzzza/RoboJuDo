@@ -26,8 +26,8 @@ class FastVisionWorker(VisionWorker):
 
     def __init__(self, packages, variant, device, *, cache_dir=DEFAULT_CACHE, hmr_backend="auto",
                  detector_backend="auto"):
-        if variant not in ("tcn", "mlp", "tcn-gru") or torch.device(device).type != "cuda":
-            raise ValueError("Low-latency vision requires CUDA and tcn/mlp; use legacy for other modes")
+        if variant not in ("tcn", "tcn-gru") or torch.device(device).type != "cuda":
+            raise ValueError("Low-latency vision requires CUDA and tcn/tcn-gru; use legacy for other modes")
         torch.cuda.set_device(device)
         self.cache_dir = Path(cache_dir)
         self.cache = validated_cache(self.cache_dir, Path(packages) / "original_pipeline", device)
@@ -224,21 +224,18 @@ class FastVisionWorker(VisionWorker):
         new_u = u[-count:]
         start = self._start_event()
         with torch.inference_mode():
-            if self.variant == "tcn":
-                if not self.tcn_history:
-                    self.tcn_history.extend(u[max(0, len(u) - count - 14):len(u) - count])
-                history = list(self.tcn_history)
-                values = torch.zeros(1, 14 + count, 1024, device=self.device)
-                valid = torch.zeros(1, 14 + count, dtype=torch.bool, device=self.device)
-                if history:
-                    values[0, 14 - len(history):14] = torch.stack(history)
-                    valid[0, 14 - len(history):14] = True
-                values[0, 14:] = new_u
-                valid[0, 14:] = True
-                z = self.head(values, valid)[0, -1]
-                self.tcn_history.extend(new_u)
-            else:
-                z = self.head(new_u[-1:][None])[0, -1]
+            if not self.tcn_history:
+                self.tcn_history.extend(u[max(0, len(u) - count - 14):len(u) - count])
+            history = list(self.tcn_history)
+            values = torch.zeros(1, 14 + count, 1024, device=self.device)
+            valid = torch.zeros(1, 14 + count, dtype=torch.bool, device=self.device)
+            if history:
+                values[0, 14 - len(history):14] = torch.stack(history)
+                valid[0, 14 - len(history):14] = True
+            values[0, 14:] = new_u
+            valid[0, 14:] = True
+            z = self.head(values, valid)[0, -1]
+            self.tcn_history.extend(new_u)
         self._head_events.append((start, self._start_event()))
         latent = z.float().detach().cpu().numpy().copy()
         if latent.shape != (256,) or not np.isfinite(latent).all() or not np.isclose(np.linalg.norm(latent), 16, atol=1e-3):

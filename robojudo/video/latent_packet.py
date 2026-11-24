@@ -7,7 +7,15 @@ from typing import NamedTuple
 import numpy as np
 
 MAGIC = b"RZ02"
-VARIANTS = ("original", "tcn", "mlp", "tcn-gru")
+VARIANT_IDS = {"tcn": 1, "tcn-gru": 3, "tram": 4}
+# IDs 0 and 2 are retired; never renumber or reuse a wire ID.
+ID_VARIANTS = {value: key for key, value in VARIANT_IDS.items()}
+VARIANTS = tuple(VARIANT_IDS)
+ROOT_VARIANTS = ("tcn-gru", "tram")
+TRAM_MAX_AGE_S = 0.2
+# Receiving control also needs time until the next visual update (~85 ms on
+# this workstation). Stricter policy-specific limits still take precedence.
+TRAM_CONTROL_MAX_AGE_S = 0.3
 HEADER = struct.Struct("<4sBBIQIddd")
 # magic, variant, flags, sample index, session, source frame, sample time,
 # capture monotonic time, produced monotonic time
@@ -58,13 +66,13 @@ def encode_packet(variant: str, sequence: int, capture_time: float, z: np.ndarra
     root = root_position is not None or root_quaternion is not None
     suffix = b""
     if root:
-        if variant != "tcn-gru":
-            raise ValueError("Root reference requires tcn-gru")
+        if variant not in ROOT_VARIANTS:
+            raise ValueError("Root reference requires tcn-gru or tram")
         p, q = np.asarray(root_position, dtype="<f4"), np.asarray(root_quaternion, dtype="<f4")
         if p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all() or abs(np.linalg.norm(q)-1) > 1e-3:
             raise ValueError("Invalid root reference")
         suffix = p.tobytes() + q.tobytes()
-    return HEADER.pack(b"RZ03" if root else MAGIC, VARIANTS.index(variant), flags,
+    return HEADER.pack(b"RZ03" if root else MAGIC, VARIANT_IDS[variant], flags,
                        sequence, session_id, source_frame_id, sample_time,
                        capture_time, produced_time) + value.tobytes() + suffix
 
@@ -75,7 +83,7 @@ def decode_packet(packet: bytes) -> LatentPacket:
     magic, variant_id, flags, sequence, session_id, source_id, sample_time, capture_time, produced_time = HEADER.unpack_from(packet)
     root = magic == b"RZ03"
     if (magic not in (MAGIC, b"RZ03") or len(packet) != (ROOT_PACKET_BYTES if root else PACKET_BYTES)
-            or variant_id >= len(VARIANTS) or root and VARIANTS[variant_id] != "tcn-gru"
+            or variant_id not in ID_VARIANTS or root and ID_VARIANTS[variant_id] not in ROOT_VARIANTS
             or flags & ~(FLAG_EOF | FLAG_PERSON_LOST)):
         raise ValueError("Invalid latent packet header")
     z = np.frombuffer(packet, dtype="<f4", count=256, offset=HEADER.size).copy()
@@ -90,6 +98,6 @@ def decode_packet(packet: bytes) -> LatentPacket:
             or not np.all(np.isfinite(z)) or
             (flags & FLAG_PERSON_LOST and (flags & FLAG_EOF or np.any(z)))):
         raise ValueError("Invalid latent packet data")
-    return LatentPacket(VARIANTS[variant_id], sequence, capture_time, z, bool(flags & FLAG_EOF),
+    return LatentPacket(ID_VARIANTS[variant_id], sequence, capture_time, z, bool(flags & FLAG_EOF),
                         session_id, source_id, sample_time, produced_time,
                         bool(flags & FLAG_PERSON_LOST), p, q)

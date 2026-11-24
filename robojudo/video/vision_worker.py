@@ -1,26 +1,20 @@
 """Bounded RGB-to-z streaming worker shared by MuJoCo and G1 Real."""
 
+from robojudo.video.stream_io import wait_for_control, packet_sender
+
 import importlib.util
 import json
 import secrets
-import socket
 import sys
 import time
 from collections import deque
-from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-try:
-    from .latent_packet import VARIANTS, encode_packet
-    from .latent_transport import LatestTcpSender
-    from .vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
-except ImportError:  # standalone vision process does not import robot dependencies
-    from latent_packet import VARIANTS, encode_packet
-    from latent_transport import LatestTcpSender
-    from vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
+from .latent_packet import encode_packet
+from .vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
 
 
 def _load_bundle(root: Path):
@@ -47,13 +41,10 @@ class VisionWorker:
     WINDOW = 50
     STRIDE = 4
     CONTEXT = 8
-    ORIGINAL_BUFFER = 120
-    ORIGINAL_RIGHT = 32
-    ORIGINAL_EMIT_STEP = 12
     MAX_GAP = 49  # one window can reconstruct at most fifty missing samples
 
     def __init__(self, packages: Path, variant: str, device: str):
-        if variant not in VARIANTS:
+        if variant not in ("tcn", "tcn-gru"):
             raise ValueError(variant)
         self.variant = variant
         self.device = device
@@ -65,23 +56,7 @@ class VisionWorker:
         self.detector = self._load_detector()
         self.visual = self._load_visual()
         self.frontend = self._load_frontend()
-        if variant == "original":
-            from lib.robot.robot_spec import load_robot_spec
-            from lib.util.robot_rotation import rot6d_to_quat_wxyz
-            from lib.util.ufo_bfm import BackwardEncoder, source_adapter
-            from postprocess.contact_infer import predict_contact_prob
-            from postprocess.final_robot_postprocess import final_robot_postprocess
-
-            self.teacher = self.bundle.Teacher(self.frontend, device)
-            self.rot6d_to_quat = rot6d_to_quat_wxyz
-            self.predict_contact_prob = predict_contact_prob
-            self.robot_spec = load_robot_spec(
-                str(self.bundle.ROOT / "code/config/robot/g1.yaml"),
-                project_root=str(self.bundle.ROOT / "code"))
-            self.final_robot_postprocess = final_robot_postprocess
-            self.adapter = source_adapter()
-            self.backward = BackwardEncoder()
-        elif variant == "tcn-gru":
+        if variant == "tcn-gru":
             try:
                 from .model_assets import load_root_head
             except ImportError:
@@ -93,7 +68,7 @@ class VisionWorker:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             payload = torch.load(student / "models/distilled_head.pt", map_location="cpu", weights_only=True)
-            kind = "causal_tcn" if variant == "tcn" else "mlp"
+            kind = "causal_tcn"
             if payload["model_config"]["kind"] != kind:
                 raise ValueError(f"Expected {kind} head in {student}")
             self.head = module.UZHead(**payload["model_config"]).to(device).eval()
@@ -122,8 +97,6 @@ class VisionWorker:
         self.sent_ids = []
         self.sent_z = []
         self.sent_times = []
-        self.record_original = False
-        self.original_s = {name: [] for name in ("root_trans", "root_rot_quat", "dof")}
 
     def _load_visual(self):
         return self.bundle.load_visual(self.device)
@@ -148,14 +121,12 @@ class VisionWorker:
         self.session_id = secrets.randbits(64)
         self.samples = deque(maxlen=self.WINDOW)
         self.context = deque(maxlen=self.CONTEXT)
-        self.original_raw = deque(maxlen=self.ORIGINAL_BUFFER)
         self.tcn_history = deque(maxlen=14)
         self.total_samples = 0
         self.last_window_total = 0
         self.last_sample = None
         self.last_emitted = -1
         self.last_output_sample = None
-        self.original_first = None
 
     def _feature(self, frame, *, allow_missing=False):
         import cv2
@@ -219,50 +190,6 @@ class VisionWorker:
             raise ValueError("Invalid TCAM motion feature")
         return value, x
 
-    def _original_motion(self, u, x):
-        with self.torch.inference_mode():
-            tensor = self.torch.from_numpy(u[None]).to(self.device)
-            motion = self.teacher.predict_from_feature(tensor, 1, self.WINDOW, "g1")["motion"][0]
-            probability = self.predict_contact_prob(
-                self.teacher.contact, tensor, x)["prob"][0]
-            quaternion = self.rot6d_to_quat(motion[:, 3:9]).cpu().numpy()
-        raw = motion.detach().cpu().numpy().astype(np.float32)
-        prob = probability.detach().cpu().numpy().astype(np.float32)
-        return raw, quaternion.astype(np.float32), prob
-
-    def _original_ready(self, *, final=False):
-        if not self.original_raw:
-            return []
-        cutoff = self.original_raw[-1][0].index - (0 if final else self.ORIGINAL_RIGHT)
-        ready = [(i, row[0]) for i, row in enumerate(self.original_raw)
-                 if self.last_emitted < row[0].index <= cutoff
-                 and row[0].index >= self.original_first]
-        if not ready or (not final and len(ready) < self.ORIGINAL_EMIT_STEP):
-            return []
-        began = time.monotonic()
-        rows = list(self.original_raw)
-        raw = np.stack([row[1] for row in rows])
-        quaternion = np.stack([row[2] for row in rows])
-        probability = np.stack([row[3] for row in rows])
-        motion = {"fps": np.array([30], dtype=np.int64),
-                  "root_trans": raw[:, :3], "root_rot_6d": raw[:, 3:9],
-                  "root_rot_quat": quaternion, "dof": raw[:, 9:]}
-        s = self.final_robot_postprocess(
-            motion, self.robot_spec, probability,
-            (probability > 0.5).astype(np.int64), fps=30)
-        times = np.arange(len(rows), dtype=np.float64) / 30.0
-        state, privileged = self.adapter.observations(s, times)
-        indices = np.asarray([i for i, _ in ready])
-        z = self.backward.encode(state[indices], privileged[indices])
-        if getattr(self, "record_original", False):
-            for name in self.original_s:
-                self.original_s[name].extend(s[name][indices].copy())
-        self.backend_seconds.append(time.monotonic() - began)
-        self.last_emitted = ready[-1][1].index
-        self.last_output_sample = ready[-1][1]
-        self.result_count += len(ready)
-        return [(sample, latent, False) for (_, sample), latent in zip(ready, z)]
-
     def _window_results(self, count=None):
         count = self.STRIDE if count is None else count
         began = time.monotonic()
@@ -271,37 +198,21 @@ class VisionWorker:
         current = list(self.samples)[-count:]
         if self.variant == "tcn-gru":
             return self._root_results(u, count)
-        if self.variant == "original":
-            began = time.monotonic()
-            raw, quat, prob = self._original_motion(u, x)
-            self.backend_seconds.append(time.monotonic() - began)
-            if self.original_first is None:
-                self.original_first = list(self.samples)[-self.STRIDE].index
-                entries = zip(self.samples, raw, quat, prob)
-            else:
-                entries = zip(current, raw[-count:], quat[-count:], prob[-count:])
-            self.original_raw.extend(entries)
-            return self._original_ready()
-
         began = time.monotonic()
         new_u = u[-count:]
-        if self.variant == "tcn":
-            if not self.tcn_history:
-                self.tcn_history.extend(u[-count - 14:-count])
-            history = list(self.tcn_history)
-            values = np.zeros((14 + count, 1024), dtype=np.float32)
-            valid = np.zeros((14 + count,), dtype=bool)
-            values[14 - len(history):14] = history
-            valid[14 - len(history):14] = True
-            values[14:] = new_u
-            valid[14:] = True
-            with self.torch.inference_mode():
-                z = self.head(self.torch.from_numpy(values[None]).to(self.device),
-                              self.torch.from_numpy(valid[None]).to(self.device))[0, -count:]
-            self.tcn_history.extend(new_u)
-        else:
-            with self.torch.inference_mode():
-                z = self.head(self.torch.from_numpy(new_u[None]).to(self.device))[0]
+        if not self.tcn_history:
+            self.tcn_history.extend(u[-count - 14:-count])
+        history = list(self.tcn_history)
+        values = np.zeros((14 + count, 1024), dtype=np.float32)
+        valid = np.zeros((14 + count,), dtype=bool)
+        values[14 - len(history):14] = history
+        valid[14 - len(history):14] = True
+        values[14:] = new_u
+        valid[14:] = True
+        with self.torch.inference_mode():
+            z = self.head(self.torch.from_numpy(values[None]).to(self.device),
+                          self.torch.from_numpy(valid[None]).to(self.device))[0, -count:]
+        self.tcn_history.extend(new_u)
         latent = z.detach().cpu().numpy().astype(np.float32)
         self.backend_seconds.append(time.monotonic() - began)
         if latent.shape != (count, 256) or not np.isfinite(latent).all():
@@ -363,13 +274,12 @@ class VisionWorker:
         if self.last_window_total and delta < self.STRIDE:
             return []
         self.last_window_total = self.total_samples
-        if self.variant not in ("original", "tcn-gru") and delta > self.STRIDE:
+        if self.variant != "tcn-gru" and delta > self.STRIDE:
             # The newest four samples are useful; an older skipped batch must
             # not be replayed or silently entered into the TCN history.
             self.samples_skipped += delta - self.STRIDE
             self.tcn_history.clear()
-        count = min(delta, self.WINDOW) if self.variant == "tcn-gru" or self.variant == "original" and delta >= self.WINDOW else (
-            min(delta, self.STRIDE) if self.variant != "original" else delta)
+        count = min(delta, self.WINDOW) if self.variant == "tcn-gru" else min(delta, self.STRIDE)
         return self._window_results(count=count)
 
     def process(self, source, *, finalize=True, on_frame=None):
@@ -417,14 +327,7 @@ class VisionWorker:
                 batch = self._window_results(count=remainder)
                 if batch:
                     yield batch
-        if self.variant == "original":
-            batch = self._original_ready(final=True)
-            if batch:
-                batch[-1] = (batch[-1][0], batch[-1][1], True)
-                yield batch
-            if self.result_count == 0:
-                raise ValueError("Streaming input needs at least 50 valid 30 Hz samples")
-        elif self.result_count == 0:
+        if self.result_count == 0:
             raise ValueError("Streaming input needs at least 50 valid 30 Hz samples")
         else:
             # The last emitted latent is sufficient to signal EOF; no old
@@ -447,14 +350,8 @@ class VisionWorker:
         raw_source = replay_video(video) if video is not None else camera_frames(
             camera, backend=camera_backend, rotation=camera_rotation)
         endpoint = Path(socket_path)
-        if tcp_host is None:
-            deadline = time.monotonic() + 30.0
-            while not endpoint.exists():
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f"Control socket did not appear: {endpoint}")
-                time.sleep(0.05)
+        wait_for_control(endpoint, tcp_host)
         source = LatestFrameSource(raw_source)
-        self.record_original = bool(output_dir and self.variant == "original")
         owns_preview = preview is None
         if show_camera and preview is None:
             preview = CameraPreview(show_detection_box=show_detection_box)
@@ -467,12 +364,7 @@ class VisionWorker:
         network_sender = None
         last_z = None
         try:
-            with ExitStack() as stack:
-                if tcp_host is None:
-                    sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
-                else:
-                    network_sender = LatestTcpSender(tcp_host, tcp_port)
-                    stack.callback(network_sender.close)
+            with packet_sender(endpoint, tcp_host, tcp_port) as (transmit, network_sender):
                 for batch in self.process(source, finalize=video is not None and not live_replay,
                                           on_frame=on_frame if preview is not None or healthcheck is not None else None):
                     for sample, z, _ in batch:
@@ -507,10 +399,7 @@ class VisionWorker:
                                                sample_time=sample.sample_time,
                                                produced_time=time.monotonic(),
                                                person_lost=person_lost, **root_fields)
-                        if network_sender is None:
-                            sock.sendto(packet, str(endpoint))
-                        else:
-                            network_sender.send(packet)
+                        transmit(packet)
                         self.packets_sent += 1
                         sent_at = time.monotonic()
                         if not person_lost and any(value is not None for _, value, _ in batch):
@@ -536,10 +425,6 @@ class VisionWorker:
             np.save(target / "frame_id.npy", np.asarray(self.sent_ids, dtype=np.int64))
             np.save(target / "z.npy", np.asarray(self.sent_z, dtype=np.float32).reshape(-1, 256))
             np.save(target / "timestamps.npy", np.asarray(self.sent_times, dtype=np.float64))
-            if self.record_original:
-                np.savez_compressed(target / "s.npz", **{
-                    name: np.asarray(rows, dtype=np.float32)
-                    for name, rows in self.original_s.items()})
         if metrics_path:
             self._finish_metrics()
             def percentile(values, p):

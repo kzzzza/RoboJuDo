@@ -22,12 +22,21 @@ def main():
     parser.add_argument("--record-video", action="store_true")
     parser.add_argument("--mode", choices=("vision", "transport"), default="vision",
                         help="transport replays saved z only, for controller diagnostics")
+    parser.add_argument("--variants", nargs="+", choices=("tcn", "tcn-gru", "tram"), default=["tcn"])
+    parser.add_argument("--tram-calibration")
+    parser.add_argument("--tram-extrinsics", choices=("static", "auto-fixed"), default="static")
+    parser.add_argument("--tram-dir", default=".local/ufo_tram")
     args = parser.parse_args()
+    if (args.mode == "vision" and "tram" in args.variants
+            and args.tram_extrinsics != "auto-fixed" and not args.tram_calibration):
+        parser.error("TRAM requires --tram-calibration")
+    if args.tram_extrinsics == "auto-fixed" and args.tram_calibration:
+        parser.error("auto-fixed cannot be combined with --tram-calibration")
     root = Path(__file__).resolve().parents[1]
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     report = {}
-    for variant in ("original", "tcn", "mlp"):
+    for variant in args.variants:
         target = output / variant
         target.mkdir()
         socket_path = f"/tmp/robojudo_ufo_video_{os.getpid()}_{variant}.sock"
@@ -48,6 +57,11 @@ def main():
             worker_cmd = [sys.executable, str(root / "scripts/replay_ufo_latents.py"),
                           "--latent-dir", str(Path(args.offline) / variant), "--variant", variant,
                           "--socket", socket_path, "--metrics-json", str(target / "worker.json")]
+        if args.mode == "vision" and variant == "tram":
+            worker_cmd += ["--tram-extrinsics", args.tram_extrinsics,
+                           "--tram-dir", str(Path(args.tram_dir).resolve())]
+            if args.tram_calibration:
+                worker_cmd += ["--tram-calibration", str(Path(args.tram_calibration).resolve())]
         started = time.monotonic()
         control = subprocess.Popen(control_cmd, cwd=root, stdout=control_log,
                                    stderr=subprocess.STDOUT)
@@ -75,7 +89,7 @@ def main():
                 report[variant]["latents_not_used_by_control"] = max(
                     0, report[variant]["worker"]["latents_emitted"] -
                     report[variant]["control"]["unique_latent_frames"])
-            if (target / "latents/z.npy").exists():
+            if (target / "latents/z.npy").exists() and (Path(args.offline) / variant / "z.npy").exists():
                 candidate = np.load(target / "latents/z.npy", allow_pickle=False)
                 ids = np.load(target / "latents/frame_id.npy", allow_pickle=False)
                 reference = np.load(Path(args.offline) / variant / "z.npy", allow_pickle=False)
@@ -85,12 +99,6 @@ def main():
                         (candidate[aligned] - reference[ids[aligned]]) ** 2))
                     report[variant]["stream_vs_offline_cosine"] = float(np.mean(
                         np.sum(candidate[aligned] * reference[ids[aligned]], axis=1) / 256))
-                    if variant == "original" and (target / "latents/s.npz").exists():
-                        with np.load(target / "latents/s.npz", allow_pickle=False) as online, \
-                             np.load(Path(args.offline) / variant / "s.npz", allow_pickle=False) as offline:
-                            for name in ("dof", "root_trans"):
-                                report[variant][f"stream_vs_offline_{name}_mse"] = float(np.mean(
-                                    (online[name][aligned] - offline[name][ids[aligned]]) ** 2))
         except Exception as exc:
             report[variant] = {"error": str(exc), "wall_seconds": time.monotonic() - started}
         finally:

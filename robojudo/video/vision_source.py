@@ -12,6 +12,7 @@ class Frame:
     rgb: object
     captured_at: float  # monotonic clock shared with the local control process
     source_time: float | None = None  # seconds on the source timeline
+    camera_pose: object | None = None  # immutable pose measured for this RGB capture
 
 
 class LatestFrameSource:

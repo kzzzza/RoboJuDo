@@ -30,7 +30,7 @@ class LatentCtrlTests(unittest.TestCase):
             np.save(root / "timestamps.npy", [0.0, 0.04, 0.08])
             (root / "latent_metadata.json").write_text(json.dumps({"variant": "tcn"}))
             with self.assertRaises(ValueError):
-                LatentCtrl(LatentCtrlCfg(source="file", z_dir=str(root), variant="mlp"))
+                LatentCtrl(LatentCtrlCfg(source="file", z_dir=str(root), variant="tcn-gru"))
             ctrl = LatentCtrl(LatentCtrlCfg(source="file", z_dir=str(root), variant="tcn", control_dt=0.02))
             ctrl.set_playing(True)
             for _ in range(5):
@@ -45,28 +45,28 @@ class LatentCtrlTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = str(Path(directory) / "latent.sock")
             ctrl = LatentCtrl(LatentCtrlCfg(source="socket", socket_path=path,
-                                           variant="mlp", stale_seconds=0.02),
+                                           variant="tcn-gru", stale_seconds=0.02),
                               env=SimpleNamespace(cfg_env=SimpleNamespace(is_sim=True)))
             z = np.zeros(256, np.float32)
             z[0] = 16
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
                 sender.sendto(encode_packet("tcn", 1, time.monotonic(), z), path)
-                sender.sendto(encode_packet("mlp", 2, time.monotonic(), z), path)
-                sender.sendto(encode_packet("mlp", 1, time.monotonic(), z), path)
+                sender.sendto(encode_packet("tcn-gru", 2, time.monotonic(), z), path)
+                sender.sendto(encode_packet("tcn-gru", 1, time.monotonic(), z), path)
             data = ctrl.get_data()
             self.assertEqual(data["frame_id"], 2)
             self.assertTrue(data["valid"])
-            self.assertEqual(decode_packet(encode_packet("mlp", 2, time.monotonic(), z))[0], "mlp")
+            self.assertEqual(decode_packet(encode_packet("tcn-gru", 2, time.monotonic(), z))[0], "tcn-gru")
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
-                sender.sendto(encode_packet("mlp", 0, time.monotonic(), z,
+                sender.sendto(encode_packet("tcn-gru", 0, time.monotonic(), z,
                                             session_id=99), path)
             restarted = ctrl.get_data()
             self.assertEqual(restarted["frame_id"], 0)
             self.assertEqual(restarted["session_id"], 99)
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
-                sender.sendto(encode_packet("mlp", 1, time.monotonic(), np.zeros(256, np.float32),
+                sender.sendto(encode_packet("tcn-gru", 1, time.monotonic(), np.zeros(256, np.float32),
                                             session_id=99, person_lost=True), path)
-                sender.sendto(encode_packet("mlp", 0, time.monotonic(), z,
+                sender.sendto(encode_packet("tcn-gru", 0, time.monotonic(), z,
                                             session_id=100), path)
             lost = ctrl.get_data()
             self.assertTrue(lost["person_lost"])
@@ -80,7 +80,64 @@ class LatentCtrlTests(unittest.TestCase):
             self.assertFalse(Path(path).exists())
 
 
+class SimVideoMetricsTests(unittest.TestCase):
+    def test_first_latent_records_tilt_and_continues_base_callback(self):
+        pipeline = fake_pipeline()
+        pipeline._real_mode = False
+        pipeline._video_mode = True
+        pipeline.video_metrics = []
+        pipeline.env.cfg_env = SimpleNamespace(is_sim=True)
+        pipeline.env.data = SimpleNamespace(qpos=np.array([0., 0., .8]))
+        latent = SimpleNamespace(capture_time=9.9)
+        pipeline.ctrl_manager.controllers = {"LatentCtrl": SimpleNamespace(inst=latent)}
+        ctrl_data = {"LatentCtrl": {"frame_id": 29, "produced_time": 9.95,
+                                   "sample_time": .966, "source_frame_id": 29, "session_id": 1}}
+        target = np.zeros(29)
+        for pitch in (0., .3):
+            with self.subTest(pitch=pitch):
+                pipeline.env.base_quat = np.array([0., np.sin(pitch / 2), 0., np.cos(pitch / 2)])
+                with patch("robojudo.pipeline.ufo_m0_pipeline.time.monotonic", return_value=10.), \
+                        patch("robojudo.pipeline.rl_pipeline.RlPipeline.post_step_callback") as parent:
+                    pipeline.post_step_callback({}, ctrl_data, {"latent_frame": 29}, target)
+                parent.assert_called_once_with({}, ctrl_data, {"latent_frame": 29}, target)
+                metric = pipeline.video_metrics[-1]
+                self.assertAlmostEqual(metric["base_tilt_rad"], pitch)
+                self.assertEqual(metric["base_height_m"], .8)
+                self.assertAlmostEqual(metric["capture_to_pd_s"], .1)
+                self.assertAlmostEqual(metric["produce_to_pd_s"], .05)
+                self.assertEqual(metric["latent_frame"], 29)
+
+
 class RealVideoStateTests(unittest.TestCase):
+    def test_sim_stale_returns_without_old_policy_input_and_recovers_repeatedly(self):
+        pipeline = fake_pipeline()
+        pipeline._real_mode = False
+        pipeline._video_mode = True
+        pipeline.freq = 2
+        pipeline.video_sim_done = False
+        pipeline._video_seen = True
+        pipeline._video_sim_return_start = None
+        pipeline._video_sim_return_step = 0
+        pipeline._video_sim_return_reason = None
+        pipeline._video_sim_waiting_person = False
+        latent = SimpleNamespace(set_playing=lambda _: None)
+        pipeline.ctrl_manager.controllers = {"LatentCtrl": SimpleNamespace(inst=latent)}
+        stale = {"LatentCtrl": {"valid": False, "ended": False, "person_lost": False}}
+        fresh = {"LatentCtrl": {"valid": True, "ended": False, "person_lost": False}}
+        for cycle in range(2):
+            for step in range(int(pipeline.RETURN_SECONDS * pipeline.freq)):
+                # Return True prevents policy inference, even if fresh data arrives mid-return.
+                self.assertTrue(pipeline._video_sim_step(stale if step == 0 else fresh, False))
+                self.assertEqual(pipeline._video_sim_return_step, step + 1)
+            self.assertFalse(pipeline.video_sim_done)
+            self.assertTrue(pipeline._video_sim_waiting_person)
+            np.testing.assert_allclose(pipeline.env.targets[-1], pipeline.env.dof_cfg.default_pos)
+            self.assertTrue(pipeline._video_sim_step(stale, False))
+            self.assertEqual(pipeline.policy.reset_count, cycle)
+            self.assertTrue(pipeline._video_sim_step(fresh, False))
+            self.assertEqual(pipeline.policy.reset_count, cycle + 1)
+            self.assertFalse(pipeline._video_sim_step(fresh, False))
+
     def test_sim_person_loss_returns_to_standing_then_accepts_new_latent(self):
         pipeline = fake_pipeline()
         pipeline._real_mode = False

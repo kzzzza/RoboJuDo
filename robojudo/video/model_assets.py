@@ -1,4 +1,4 @@
-"""Verified, project-local V7 assets and isolated inference package imports."""
+"""Verified, project-local shared assets and isolated inference package imports."""
 
 import hashlib
 import importlib.util
@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-V7_DIR = ROOT / ".local/ufo_v7/runtime"
 TCN_GRU_DIR = ROOT / ".local/ufo_tcn_gru"
 TCN_SHA = "b60099d39ae68108431c739bbc4c067523286c877b8243a4debdf5ff980418ba"
 
@@ -31,28 +30,6 @@ def package(name, path):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def verify_v7(directory=V7_DIR):
-    directory = Path(directory)
-    m = json.loads((directory / "manifest.json").read_text())
-    if (m.get("protocol"), m.get("observation_dim"), m.get("z_dim")) != ("v7_proprio_v3", 481, 256):
-        raise ValueError("Unsupported V7 model contract")
-    for name, sha in m["files_sha256"].items():
-        p = Path(name)
-        if p.is_absolute() or ".." in p.parts or digest(directory / p) != sha:
-            raise ValueError(f"V7 asset verification failed: {name}")
-    return m
-
-
-def estimator_modules(directory=V7_DIR):
-    import importlib
-
-    package("_robojudo_v7_estimator", Path(directory) / "g1_state_estimator")
-    return tuple(
-        importlib.import_module("_robojudo_v7_estimator." + name)
-        for name in ("batched_runtime", "deployment", "contracts")
-    )
 
 
 def load_root_head(device="cpu", directory=TCN_GRU_DIR):

@@ -1,14 +1,16 @@
 """Video-derived UFO M0 latents with shared file/socket controller."""
 
 from robojudo.config import cfg_registry
-from pydantic import Field
 
 from robojudo.controller.ctrl_cfgs import KeyboardCtrlCfg, LatentCtrlCfg, UnitreeCtrlCfg
 from robojudo.pipeline.pipeline_cfgs import RlPipelineCfg
+from .policy.g1_ufo_v8_policy_cfg import G1UfoV8PolicyCfg
+from .policy.g1_ufo_c_full4_policy_cfg import G1UfoCFull4PolicyCfg
+from .env.g1_ufo_sensor_env_cfg import G1SensorMujocoEnvCfg, G1V8WorkstationEnvCfg
+from .pipeline.g1_ufo_pipeline_cfg import G1UfoAmoPipelineCfg, G1UfoV8PipelineCfg, G1UfoCFull4PipelineCfg
 
 from .env.g1_ufo_m0_env_cfg import G1UfoM0MujocoEnvCfg, G1UfoM0RealEnvCfg, G1UfoWorkstationEnvCfg
 from .policy.g1_ufo_m0_policy_cfg import G1UfoM0PolicyCfg
-from .policy.g1_amo_policy_cfg import G1AmoPolicyCfg
 
 
 @cfg_registry.register
@@ -63,16 +65,11 @@ class g1_ufo_video_real_workstation(g1_ufo_video_real_stream):
 
 
 @cfg_registry.register
-class g1_ufo_video_real_workstation_amo(g1_ufo_video_real_workstation):
+class g1_ufo_video_real_workstation_amo(g1_ufo_video_real_workstation, G1UfoAmoPipelineCfg):
     pipeline_type: str = "UfoAmoPipeline"
-    amo_policy: G1AmoPolicyCfg = G1AmoPolicyCfg()
     # AMO needs upright feedback. The original UFO-only lying-pose option is unchanged.
     do_safety_check: bool = True
-    init_seconds: float = Field(default=3.0, gt=0)
-    switch_seconds: float = Field(default=0.5, gt=0)
-    settle_seconds: float = Field(default=0.5, gt=0)
-    neutral_seconds: float = Field(default=0.5, gt=0)
-    stick_deadzone: float = Field(default=0.1, gt=0, lt=1)
+
 
 
 @cfg_registry.register
@@ -85,51 +82,41 @@ class g1_ufo_video_camera_amo(g1_ufo_video_real_workstation_amo):
                   LatentCtrlCfg(source="socket", stale_seconds=5.0, max_age_seconds=5.0)]
 
 
-# Explicit opt-in: the legacy profiles above do not acquire extra sensors/processes.
-from robojudo.policy.policy_cfgs import PolicyCfg
-from robojudo.config.g1.policy.g1_ufo_m0_policy_cfg import G1UfoM0DoF
-from robojudo.video.model_assets import V7_DIR, ROOT
-
-
-class G1UfoV7PolicyCfg(PolicyCfg):
-    robot: str = "g1"
-    policy_type: str = "UfoV7Policy"
-    disable_autoload: bool = True
-    model_dir: str = str(V7_DIR)
-    obs_dof: G1UfoM0DoF = G1UfoM0DoF()
-    action_dof: G1UfoM0DoF = G1UfoM0DoF()
-    action_scale: float = 1.
-
-
-class G1V7WorkstationEnvCfg(G1UfoWorkstationEnvCfg):
-    v7_sensor_stream: bool = True
-
-
-class G1V7MujocoEnvCfg(G1UfoM0MujocoEnvCfg):
-    env_type: str = "V7MujocoEnv"
-    # Resolve the unchanged AMO arm PD at 1kHz; publish real sensor samples at
-    # 200Hz. A 5ms Euler step excites those small joints and prevents stationarity.
-    sim_dt: float = .001
-    sim_decimation: int = 20
-
-
 @cfg_registry.register
-class g1_ufo_video_real_workstation_v7(g1_ufo_video_real_workstation_amo):
-    pipeline_type: str = "UfoV7Pipeline"
-    policy: G1UfoV7PolicyCfg = G1UfoV7PolicyCfg()
-    env: G1V7WorkstationEnvCfg = G1V7WorkstationEnvCfg()
-    visual_timeout_s: float = .2
-    calibration_timeout_s: float = 10.
-    real_readiness_file: str = str(ROOT / ".local/ufo_v7/real_readiness.json")
+class g1_ufo_video_real_workstation_v8(g1_ufo_video_real_workstation_amo, G1UfoV8PipelineCfg):
+    pipeline_type: str = "UfoV8Pipeline"
+    policy: G1UfoV8PolicyCfg = G1UfoV8PolicyCfg()
+    env: G1V8WorkstationEnvCfg = G1V8WorkstationEnvCfg()
+    do_safety_check: bool = False
     ctrl: list = [UnitreeCtrlCfg(triggers={}, combination_init_buttons=[]),
                   LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.2, max_age_seconds=.2)]
 
 
 @cfg_registry.register
-class g1_ufo_video_camera_v7(g1_ufo_video_real_workstation_v7):
-    env: G1V7MujocoEnvCfg = G1V7MujocoEnvCfg(render=True)
+class g1_ufo_video_camera_v8(g1_ufo_video_real_workstation_v8):
+    env: G1SensorMujocoEnvCfg = G1SensorMujocoEnvCfg(render=True)
     auto_debug_mode: bool = False
     video_real_enabled: bool = False
     sim_initial_support: bool = True
     ctrl: list = [KeyboardCtrlCfg(triggers={}),
                   LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.2, max_age_seconds=.2)]
+
+
+
+@cfg_registry.register
+class g1_ufo_video_real_workstation_c_full4(g1_ufo_video_real_workstation_v8, G1UfoCFull4PipelineCfg):
+    pipeline_type: str = "UfoCFull4Pipeline"
+    policy: G1UfoCFull4PolicyCfg = G1UfoCFull4PolicyCfg()
+    real_readiness_file: str = G1UfoCFull4PipelineCfg.model_fields["real_readiness_file"].default
+
+
+@cfg_registry.register
+class g1_ufo_video_camera_c_full4(g1_ufo_video_real_workstation_c_full4):
+    env: G1SensorMujocoEnvCfg = G1SensorMujocoEnvCfg(render=True)
+    auto_debug_mode: bool = False
+    video_real_enabled: bool = False
+    sim_initial_support: bool = True
+    # Live TRAM: ~125ms inference plus ~112ms between outputs on this host.
+    visual_timeout_s: float = .3
+    ctrl: list = [KeyboardCtrlCfg(triggers={}),
+                  LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.3, max_age_seconds=.3)]

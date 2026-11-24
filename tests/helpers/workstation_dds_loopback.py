@@ -3,6 +3,7 @@
 This emulates message exchange, NOT robot dynamics or physical stability.
 """
 
+import argparse
 import json
 import multiprocessing
 import os
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def configure_loopback():
+    os.environ.pop("CYCLONEDDS_URI", None)
     import unitree_sdk2py.core.channel as channel
 
     # No multicast or physical interface can be used, even on a host with G1 connected.
@@ -97,7 +99,7 @@ def peer(inbox, outbox):
         subscriber.Close()
 
 
-def run(output):
+def run(output, latent_variant="tcn"):
     import numpy as np
     from unittest.mock import patch
 
@@ -121,7 +123,7 @@ def run(output):
         # Only the test fixture disables mode switching. Production config remains enabled.
         cfg.auto_debug_mode = False
         cfg.ctrl[-1].socket_path = str(Path(temp) / "latent.sock")
-        cfg.ctrl[-1].variant = "tcn"
+        cfg.ctrl[-1].variant = latent_variant
         assert cfg.env.dds_domain_id == 121 and cfg.env.unitree.net_if == "lo"
         os.environ["UFO_REAL_ROBOT_OK"] = "1"
         frame = 0
@@ -139,7 +141,7 @@ def run(output):
         def cycle(*, lost=False):
             nonlocal frame
             frame += 1
-            sender.sendto(encode_packet("tcn", frame, time.monotonic(),
+            sender.sendto(encode_packet(latent_variant, frame, time.monotonic(),
                                        np.zeros(256, np.float32) if lost else z,
                                        session_id=42, person_lost=lost), cfg.ctrl[-1].socket_path)
             pipeline.step()
@@ -244,6 +246,7 @@ def run(output):
             assert final["bad_crc"] == final["bad_fields"] == 0
             report.update(status="passed", domain=DOMAIN, interface="lo", peer=final,
                           fault_latched=pipeline._fault_stop, robot_connected=False,
+                          latent_variant=latent_variant,
                           scope="HG DDS contracts and state machine; not physical dynamics")
         finally:
             if pipeline is not None:
@@ -259,4 +262,8 @@ def run(output):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output")
+    parser.add_argument("--latent-variant", choices=("tcn", "tram"), default="tcn")
+    arguments = parser.parse_args()
+    run(arguments.output, arguments.latent_variant)

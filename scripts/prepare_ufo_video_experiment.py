@@ -1,4 +1,4 @@
-"""Prepare exact full-video z for the original, TCN and MLP UFO experiments."""
+"""Prepare full-video TCN latents using the shared RGB/TCAM feature extractor."""
 
 import argparse
 import hashlib
@@ -42,38 +42,23 @@ def main():
     if not video.is_file():
         raise FileNotFoundError(video)
     output.mkdir(parents=True, exist_ok=True)
-    wall_times = {}
-    for variant in ("original", "tcn", "mlp"):
-        target = output / variant
-        if target.exists() and any(target.iterdir()):
-            raise FileExistsError(f"Experiment output must be empty: {target}")
-        command = [sys.executable, str(packages / f"{variant}_pipeline/pipeline.py")]
-        if variant == "original":
-            command += ["--video", str(video)]
-        else:
-            command += ["--u", str(output / "original/u.npy"),
-                        "--timestamps", str(output / "original/timestamps.npy")]
-        command += ["--output", str(target), "--device", args.device]
-        began = time.monotonic()
-        subprocess.run(command, check=True)
-        wall_times[variant] = time.monotonic() - began
-    reference, times = _check(output / "original", "original")
-    report = {"video": str(video), "video_sha256": _sha256(video),
-              "frames": len(times), "duration_s": float(times[-1]),
-              "device": args.device, "wall_seconds": wall_times, "variants": {}}
-    for variant in ("original", "tcn", "mlp"):
-        z, candidate_times = _check(output / variant, variant)
-        if not np.array_equal(times, candidate_times):
-            raise ValueError(f"{variant} timestamps differ")
-        cosine = np.sum(reference * z, axis=1) / (np.linalg.norm(reference, axis=1) * np.linalg.norm(z, axis=1))
-        report["variants"][variant] = {
-            "z_sha256": _sha256(output / variant / "z.npy"),
-            "mean_cosine_to_original": float(np.mean(cosine)),
-            "mse_to_original": float(np.mean((reference - z) ** 2)),
-        }
-        (output / variant / "latent_metadata.json").write_text(json.dumps({
-            "variant": variant, "video_sha256": report["video_sha256"],
-            "z_sha256": report["variants"][variant]["z_sha256"]}, indent=2) + "\n")
+    target = output / "tcn"
+    shared = output / "features"
+    for directory in (target, shared):
+        if directory.exists() and any(directory.iterdir()):
+            raise FileExistsError(f"Experiment output must be empty: {directory}")
+    shared.mkdir(exist_ok=True)
+    from robojudo.video.offline import extract_full_video_u
+    began = time.monotonic()
+    u, timestamps = extract_full_video_u(video, packages, shared, args.device)
+    subprocess.run([sys.executable, str(packages / "tcn_pipeline/pipeline.py"), "--u", str(u),
+                    "--timestamps", str(timestamps), "--output", str(target), "--device", args.device], check=True)
+    z, times = _check(target, "tcn")
+    metadata = {"variant": "tcn", "algorithm": "full-video", "video_sha256": _sha256(video),
+                "z_sha256": _sha256(target / "z.npy")}
+    (target / "latent_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    report = {"video": str(video), "frames": len(times), "device": args.device,
+              "wall_seconds": time.monotonic() - began, "variants": {"tcn": metadata}}
     (output / "offline_report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

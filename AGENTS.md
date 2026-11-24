@@ -40,40 +40,18 @@
 
 关键参考：`README.md`、`docs/policy.md`、`docs/controller.md`、`docs/environment.md`、`docs/unitree_setup.md`。当文档与代码不一致时，以当前代码和所选配置为准。
 
-## UFO M0 G1 sim2sim
+## UFO 扩展与维护
 
-- 原版 M0 使用同包的 B 与 Actor 两个 ONNX；注册配置 `g1_ufo_m0`，有限时长验证入口 `scripts/run_ufo_m0.py`，用法和数据约定见 `docs/ufo_m0.md`。
-- `~/data/lafan/lafan_g1_npz` 的 G1 NPZ 关节及刚体数组顺序均与 UFO XML 不同，四元数为 `wxyz`；转换逻辑在 `robojudo/utils/ufo_m0_motion.py`。更换动作来源时先确认这些约定。
-- `assets/robots/g1/g1_ufo_m0.xml` 在 UFO 机器人 XML 上补充地面、电机转子惯量及干摩擦；直接复制原 XML 会使仿真迅速发散。
-- MuJoCo 参考虚影和 EGL 无头视频是 `MujocoEnv` 的通用功能；策略在 `extras["reference_qpos"]` 传入下一控制帧完整的模型 `qpos`，用法见 `docs/mujoco_rendering.md`。UFO 默认使用浅色背景；ONNX 模型文件仅保留本地，不纳入 Git。
-- UFO M0 真机配置为 `g1_ufo_m0_real`，仍通过 `scripts/run_pipeline.py` 运行并沿用 RoboJuDo 的 `UnitreeCppEnv`。启动前运行只读 `scripts/check_ufo_m0_real.py`，并设置 `UFO_REAL_ROBOT_OK=1`。其 `prepare()` 有意不自动下发，需遥控器 A 初始化站姿、R1 允许策略、B 开始跟踪；R2 锁定停止，完成站姿初始化后可在释放 R1/B 后用 R1+B 重新启动，未完成站姿则需重按 A。故障停止需要检查后重启进程。详见 `docs/ufo_m0.md`。
-- UFO M0 Actor 的四帧历史按新到旧排列，先读历史再加入当前帧；本地 Actor/B 文件由 `assets/models/g1/ufo_m0/artifact_manifest.json` 记录哈希，不提交 ONNX。Real 配置单独启用关节位置及逐帧变化保护，其他策略默认不启用。
+- 当前主控制为 M0、V8、C_full4 selected16000；AMO 为辅助站立/回退。视觉仅 TCN、TCN-GRU、TRAM。规范与命令统一见 `docs/ufo/README.md`，模型扩展见 `docs/ufo/architecture.md`。
+- 保持原生 Policy/PolicyWrapper/Controller/Environment/Pipeline 接口及关节名称映射。配置按机器人专属 policy/env/pipeline 分层；部署文件只装配组件。
+- `UfoV8Pipeline` 直接继承 `UfoAmoPipeline`；后者直接基于 Pipeline。公共反馈/参考辅助方法在 `ufo_runtime`，AHRS 和原始传感契约在 `robojudo/estimation`，不依赖视觉模型。
+- 视觉后端使用原生 Registry 惰性加载，三种实现通过 outputs 声明能力。部署入口共用 `robojudo/deploy`；不要重新在多个脚本堆积版本分支。
+- RZ02/RZ03 的 TCN=1、TCN-GRU=3、TRAM=4 保持稳定；退休编号不可复用。V8 与 C_full4 要求同帧 z/root，SSH 仍仅为 M0 z 链路。
+- M0 历史按新到旧、先读后写。V8 成功发送的实际目标才回写动作历史。检查阈值与状态转换不可在结构重构中隐式改变。
+- SensorMujocoEnv 使用独立渲染 MjData，短锁复制状态、锁外 GL/录像；不能持物理锁等待窗口。公共渲染仍是 MujocoEnv 的功能。
+- 固定 TRAM 的在线外参只能修正倾斜与可靠地面高度，水平原点/yaw 沿用种子。1 m 相机高度是估计，非精确测量。外参必须与当前 RGB 同帧。
+- TRAM `--tram-extrinsics auto-fixed` 不需标定文件：内参采用 ViMo 图像尺寸估计，前 15 个有效预测假设人物自然直立、双脚落地来估计竖直与地面。初始化后固定，包括重跟踪；初始历史在丢人时清空。它不是实测重力或地面，移动相机需重启。`static`/`online-fixed` 仍要求标定文件。
+- 模型、缓存、输出留在本仓库 `.local/` 或已有 assets 路径；不向 my_data/my_modle 新建文件，不修改供应包源码与哈希。original_pipeline 中仍有共享特征模型和 B，不可按旧接口名称整目录删除。
+- 验证优先单元、离线模型、MuJoCo；DDS 测试只能强制 lo/domain 121/禁用组播。软件通过不代表真机站稳或持续动作通过。
 
-## UFO M0 视频潜变量输入
-
-- `g1_ufo_video_file`、`g1_ufo_video_stream` 和对应的 `_real_` 配置复用 `UfoM0Pipeline`、`UfoM0Policy` 与现有真机保护。唯一 `LatentCtrl` 支持离线 `z.npy`/时间戳、本机 Unix socket 和 SSH 转发的 TCP；Actor 仍需要机器人反馈与四帧历史。
-- `robojudo/video/` 的视觉前端在独立进程运行，负责检测、HMR2、TCAM 和原始/TCN/MLP `u→z`；50 Hz 控制进程只消费 `float32[256]`、帧号和采集时间。完整视频算法和 50 帧滚动窗口流式算法不同，实验结果不可混称。模型包及实验输出留在 Git 忽略的 `.local/`，视觉依赖在 `.venv-video/`，具体命令见 `docs/ufo_video.md`。
-- 视频流式视觉进程使用有界最新图像队列、30 Hz 因果时间轴、50 帧 TCAM 窗口和尾部更新；Original 在 120 帧滚动片段内保留 32 帧后处理右侧等待，TCN 保留 14 帧历史，MLP 逐帧映射。完整离线算法不变，流式 Original 是有界近似。视频真机配置使用 5 秒数据年龄上限；这不代表 SSH 链路与 Jetson 真机周期已通过实测。不要将 transport 模式的预计算 `z` 回放当成实时视觉通过。
-- 桌面摄像头演示使用 `scripts/run_ufo_camera_demo.py --variant tcn`，同时打开 RGB 与 MuJoCo 窗口；Azure Kinect 经 `robojudo/video/azure_kinect.py` 的 libk4a 读取。`g1_ufo_video_camera` 与真机配置使用相同的 5 秒数据年龄限制，但桌面效果不能据此判断真机延迟合格。
-- 真机摄像头链路由 GPU 主机通过 SSH 转发 `z` 到 Jetson 本机 TCP 端口；`LatentCtrl` 后台接收并校准跨主机单调时钟，控制循环继续复用 UFO Actor 和已测试的 `UnitreeCppEnv`。`g1_ufo_video_real_stream` 启动前自动用官方 SDK 释放自带运动服务；A 站姿、B 跟随、R2 软件停止并保持，操作见 `docs/ufo_video_real.md`。
-- 实时摄像头检测不到人时，视觉进程用潜变量协议的 `person_lost` 状态立即清除旧 `z` 与时序缓存。Sim 和 Real 跟随状态都用约 5 秒回默认站姿；Sim 在新有效 `z` 到达后自动恢复，Real 保持站姿并要求重新按 B。通信超时仍按故障处理，不视作正常人物离开。
-
-## UFO 视觉运行加速
-
-- 摄像头 CUDA TCN／MLP 的 `--vision-profile auto` 默认使用 `FastVisionWorker`：同一套模型权重的 FP16 推理、GPU 特征／历史缓存、每张处理完的图像输出最新 z。上下文均值仍每 4 个逻辑样本更新，只使用过去槽。`legacy`、默认文件回放、Original 和 CPU 保留原算法；完整离线模型不变。
-- `scripts/prepare_ufo_vision_accel.py` 从本地权重构建、校验 HMR2／YOLOv8x TensorRT 和 TCAM TorchScript 缓存；缓存、依赖、数值验证及延迟复测方法见 `docs/ufo_vision_latency.md`。检测每帧执行，空检测不能复用旧框；z 的 50Hz 控制读取频率与实际视觉更新率分别统计。`--camera-rotate` 显式修正原始相机方向，默认不旋转。
-
-## UFO／AMO 工作站双策略
-
-- `UfoAmoPipeline` 对应 `g1_ufo_video_real_workstation_amo` 和 `g1_ufo_video_camera_amo`；统一入口通过 `--with-amo` 选择，旧 UFO-only 与 Jetson 流程不变。AMO 使用本地 `assets/models/g1/amo/` 的三个现有文件，哈希由同目录 manifest 固定；CPU TorchScript 输入 1043 维、输出 15 个腿／腰关节，手臂及手腕按名称补齐默认角和对应增益。
-- 操作：A 用 3 秒过渡到 AMO 默认姿态，Y 用 0.5 秒进入主动平衡／行走，B 先 0.5 秒减速再 0.5 秒进入 UFO；Y/X 或视觉丢失／过期回 AMO。R2 当前周期停止策略并尝试新鲜反馈下的位置保持；正常停止需重新 A→Y→B，硬件／模型故障不能按键复位。A 与等待 Y 时需要外部支撑；仿真提供明确的根部支撑夹具，AMO 接管后释放。
-- AMO 新流程清理完整历史并过滤内部 Y 事件，切换同时平滑目标和 PD 增益，只有一个 DDS 发布器。此配置启用姿态检查；原 UFO-only 配置允许躺姿的改动保留。详见 `docs/ufo_video_amo.md`。隔离 DDS 验证固定 domain 121／lo／禁用组播；不能将通信模拟或 MuJoCo 通过描述为真机站稳验收。
-
-## TCN-GRU 与 V7 全局视频控制
-
-- `--variant tcn-gru` 在旧 Pipeline 中仍只接收 z，M0 Actor 与操作保持原行为。新头严格加载 `.local/ufo_tcn_gru/` 的 RootHead、尺度、源码/权重哈希，FP32 推理；维护 14 帧 TCN 历史与 GRU/root 状态，每次只输入新增 u，人物丢失/会话切换时复位。
-- `--policy-version v7` 选择 `UfoV7Pipeline`、`UfoV7Policy`，配置 `g1_ufo_video_real_workstation_v7` / `g1_ufo_video_camera_v7`；自动启用 AMO 和 tcn-gru。模型包安装入口 `scripts/setup_ufo_v7_models.py`，保留原 ZIP 只读；所有模型、缓存、产物在项目 `.local/`，不得向 `my_data`、`my_models`、`my_modle` 写入。
-- V7 使用同帧 RZ03 原子 z/root 参考；视觉 GPU、200Hz CPU FK/冻结接触 GRU/float64 InEKF、50Hz CPU Actor 分进程。完整原始 DDS 序列不丢弃，验证过的 500Hz 毫秒设备时钟可插值到 200Hz；缺样/重复/乱序/CRC/积压均故障锁定。低接触置信度 0 保留局部 Actor 退化机制。
-- A 3s 姿态 → Y 0.5s AMO → B 0.5s 减速 → AMO 零速主动站立标定（新代号、100 连续静稳样本、最多10s）→ 固定 SE(3) 参考对齐 → 0.5s V7。视频200ms失效或 Y/X 回 AMO，重新 B 才接管；R2 后重新 A→Y→B。模型/通信故障不能按键解除。接管时不能再清空估计器。
-- 481维观测及4帧历史对照原包运行器；原始 IMU 比力不减重力，估计与局部反馈同一快照。Actor 已带归一化，按 manifest 缩放到绝对目标，只有实际发送成功、混合和限幅后的目标才能回写动作历史。
-- V7 只读预检 `scripts/check_ufo_v7.py --net-if <网卡> --read-only` 不创建命令发布器、不释放运控。只有设备时基/采样完整性及估计P99<5ms、控制P99<20ms、所用估计年龄≤20ms通过，才产生绑定网卡/模型、一小时有效的 real 准入文件。CPU 环/视觉独立性能核，预热视觉后才启动控制。详见 `docs/ufo_video_v7.md` 及其验收记录；短时链路通过不代表模型持续站稳。
+- C_full4 CLI 为 `--policy-version c-full4`，配置后缀 `_c_full4`。它用 725 维输入修正 z、按原 z 范数归一化后运行冻结 Actor，不使用 V8 动作残差。`UfoHeadingPolicy` 共用历史/yaw，`UfoCFull4Pipeline` 复用 V8 AHRS 生命周期；独立预检协议与门禁在 `.local/ufo_c_full4/`，不得复用 V8 准入。供应源码及 best.pt 保持哈希不变。

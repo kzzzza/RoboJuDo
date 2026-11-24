@@ -40,7 +40,8 @@ class UnitreeG1DdsEnv(Environment):
             self._reader = G1StateReader(
                 cfg_env.unitree.net_if, domain_id=cfg_env.dds_domain_id,
                 feedback_timeout_s=cfg_env.feedback_timeout_s, topic=cfg_env.unitree.lowstate_topic,
-                preserve_sensors=getattr(cfg_env, "v7_sensor_stream", False))
+                preserve_sensors=getattr(cfg_env, "raw_sensor_stream", False),
+                sensor_clock=getattr(cfg_env, "sensor_clock", "tick"))
             self.self_check()
             from unitree_sdk2py.core.channel import ChannelPublisher
             from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_

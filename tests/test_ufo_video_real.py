@@ -54,7 +54,7 @@ class TcpLatentTests(unittest.TestCase):
                 data = _wait_for(valid_data)
                 self.assertEqual(data["frame_id"], 2)
                 self.assertLess(data["age"], 1.0)
-                sender.send(encode_packet("mlp", 3, time.monotonic(), z))
+                sender.send(encode_packet("tcn-gru", 3, time.monotonic(), z))
                 _wait_for(lambda: ctrl.get_data()["frame_id"] == 3)
                 self.assertFalse(ctrl.get_data()["valid"])
                 sender.send(encode_packet("tcn", 4, time.monotonic() - 6, z))
@@ -192,6 +192,30 @@ class VideoRealStateTests(unittest.TestCase):
         self._cycle(pipeline, valid=True)
         self.assertFalse(self._cycle(pipeline, valid=True, B=True))
         self.assertEqual(pipeline.real_state, "TRACKING")
+
+    def test_tram_expiry_returns_without_fault_and_requires_new_b(self):
+        pipeline = self._lying_tracking_pipeline()
+        pipeline._latent_ctrl().cfg_ctrl.variant = "tram"
+        last_target = np.linspace(-.1, .1, 29)
+        pipeline.env.target_guard.last_command = last_target.copy()
+        self.assertTrue(self._cycle(pipeline, valid=False))
+        self.assertEqual(pipeline.real_state, "RETURNING")
+        self.assertFalse(pipeline._fault_stop)
+        self.assertFalse(pipeline.policy.tracking_enabled)
+        np.testing.assert_array_equal(pipeline.env.targets[-1], last_target)
+        # Recovery while returning, including a held B, cannot resume inference.
+        for _ in range(int(pipeline.RETURN_SECONDS * pipeline.freq)):
+            self.assertTrue(self._cycle(pipeline, valid=True, B=True))
+        self.assertEqual(pipeline.real_state, "STANDING")
+        np.testing.assert_allclose(pipeline.env.targets[-1], pipeline.env.dof_cfg.default_pos)
+        self.assertTrue(self._cycle(pipeline, B=True))
+        self._cycle(pipeline)
+        self.assertFalse(self._cycle(pipeline, B=True))
+        self.assertEqual(pipeline.real_state, "TRACKING")
+        self._cycle(pipeline, valid=False)
+        self.assertTrue(self._cycle(pipeline, R2=True))
+        self.assertEqual(pipeline.real_state, "STOPPED")
+        self.assertGreater(pipeline.env.holds, 0)
 
     def test_auto_debug_failure_precedes_driver_construction(self):
         cfg = SimpleNamespace(env=SimpleNamespace(is_sim=False,

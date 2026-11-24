@@ -14,7 +14,7 @@ from robojudo.controller import CtrlManager
 from robojudo.environment.utils.real_target_guard import RealTargetGuard
 from robojudo.pipeline import Pipeline, pipeline_registry
 from robojudo.pipeline.rl_pipeline import PolicyWrapper
-from robojudo.pipeline.ufo_m0_pipeline import UfoM0Pipeline
+from robojudo.pipeline.ufo_runtime import UfoRuntimeMixin
 from robojudo.tools.dof import DoFAdapter, merge_dof_cfgs
 
 
@@ -57,11 +57,12 @@ def reset_amo(wrapper, env_data, last_target=None):
 
 
 @pipeline_registry.register
-class UfoAmoPipeline(UfoM0Pipeline):
+class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
+    stop_before_report = True
     BUTTONS = ("A", "Y", "B", "X", "R2")
 
     def __init__(self, cfg, *, clock=None):
-        # Deliberately bypass the old single-policy reset/state machine.
+        # Initialize the native Pipeline; AMO owns its own state machine.
         Pipeline.__init__(self, cfg)
         self._clock = clock or time.monotonic
         self._real_mode = not cfg.env.is_sim
