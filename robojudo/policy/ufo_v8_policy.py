@@ -18,8 +18,8 @@ class HeadingResidual(nn.Module):
         self.bound = float(bound)
         self.net = nn.Sequential(nn.Linear(725, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 29))
 
-    def forward(self, local, z, estimated_yaw, command_yaw):
-        error = command_yaw - estimated_yaw
+    def forward(self, local, z, estimated_yaw, command_yaw, fix_yaw=0.0):
+        error = command_yaw - estimated_yaw - fix_yaw
         goal = torch.stack((error.sin(), error.cos(), command_yaw.sin(), command_yaw.cos()), -1)
         return self.bound * self.net(torch.cat((local, z, goal), -1)).tanh()
 
@@ -102,6 +102,7 @@ class UfoV8Policy(UfoHeadingPolicy):
                 torch.from_numpy(obs[None, 465:]),
                 torch.tensor([self.estimated_yaw], dtype=torch.float32),
                 torch.tensor([self.command_yaw], dtype=torch.float32),
+                torch.tensor([self.fix_yaw], dtype=torch.float32),
             ).numpy()
         if (
             base.shape != (1, 29)

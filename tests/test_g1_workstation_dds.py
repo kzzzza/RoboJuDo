@@ -247,16 +247,18 @@ class G1DdsTests(unittest.TestCase):
         self.assertFalse(env.send_hold())
         self.assertEqual(len(env._publisher.commands), before)
 
-    def test_v8_accepts_108ms_feedback_but_blocks_target_and_hold_after_200ms(self):
+    def test_heading_feedback_accepts_299ms_but_blocks_target_and_hold_after_300ms(self):
         self.cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg().env
+        self.assertEqual(self.cfg.feedback_timeout_s, 0.3)
+        self.assertEqual(ConfigManager("g1_ufo_video_real_workstation_c_full4").get_cfg().env.feedback_timeout_s, 0.3)
         self.cfg.unitree.net_if = "lo"
         env = self.environment()
         snapshot = env._reader.latest()
-        env._reader.clock = lambda: snapshot.received_at + 0.108
+        env._reader.clock = lambda: snapshot.received_at + 0.299
         env.update()
         env.step(env.dof_pos)
         self.assertEqual(len(env._publisher.commands), 1)
-        env._reader.clock = lambda: snapshot.received_at + 0.201
+        env._reader.clock = lambda: snapshot.received_at + 0.301
         with self.assertRaisesRegex(G1DdsError, "stale"):
             env.step(env.dof_pos)
         self.assertFalse(env.send_hold())

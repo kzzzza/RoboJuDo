@@ -12,4 +12,4 @@ class G1SensorMujocoEnvCfg(G1UfoM0MujocoEnvCfg):
 class G1V8WorkstationEnvCfg(G1UfoWorkstationEnvCfg):
     raw_sensor_stream: bool = True
     sensor_clock: str = "tick"
-    feedback_timeout_s: float = Field(default=.2, gt=0, allow_inf_nan=False)
+    feedback_timeout_s: float = Field(default=.3, gt=0, allow_inf_nan=False)

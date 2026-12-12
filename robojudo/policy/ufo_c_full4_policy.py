@@ -19,8 +19,8 @@ class ZCorrection(nn.Module):
         self.net = nn.Sequential(nn.Linear(725, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 256))
         self.register_buffer("fallback_count", torch.zeros((), dtype=torch.int64))
 
-    def forward(self, local, z, estimated_yaw, command_yaw):
-        error = command_yaw - estimated_yaw
+    def forward(self, local, z, estimated_yaw, command_yaw, fix_yaw=0.0):
+        error = command_yaw - estimated_yaw - fix_yaw
         goal = torch.stack((error.sin(), error.cos(), command_yaw.sin(), command_yaw.cos()), -1)
         u = z + self.net(torch.cat((local, z, goal), -1))
         nu, nz = u.norm(dim=-1, keepdim=True), z.norm(dim=-1, keepdim=True)
@@ -98,6 +98,7 @@ class UfoCFull4Policy(UfoHeadingPolicy):
                 torch.from_numpy(obs[None, 465:]),
                 torch.tensor([self.estimated_yaw], dtype=torch.float32),
                 torch.tensor([self.command_yaw], dtype=torch.float32),
+                torch.tensor([self.fix_yaw], dtype=torch.float32),
             ).numpy()
         if corrected.shape != (1, 256) or not np.isfinite(corrected).all():
             raise ValueError("Invalid C_full4 corrected z")
