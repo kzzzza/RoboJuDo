@@ -61,6 +61,10 @@ def main():
     config_manager = ConfigManager(config_name=args.config)
 
     cfg = config_manager.get_cfg()
+    from robojudo.video.sim_recording import DISPLAY_ENV
+    if cfg.env.is_sim and os.environ.get(DISPLAY_ENV) == '1':
+        # The independent comparison process renders the live simulator state.
+        cfg.env.render = False
     configure_policy_options(cfg, args)
     if args.net_if:
         if not hasattr(cfg.env, "unitree"):

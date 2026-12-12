@@ -171,6 +171,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
             return
         hints = {"DISARMED":"A: 3s pose", "INITIALIZING":"Wait for pose, then press Y",
                  "PREPARED":"Y: active AMO balance", "AMO":"B: video policy; arrows: walk",
+                 "RESETTING_VISION":"Resetting vision; stand still; Y/X cancels",
                  "SETTLING":"Stopping walking", "CALIBRATING":"Stand still; Y/X cancels",
                  "TO_UFO":"Switching to video policy", "TRACKING":"Y/X: AMO; Space: stop",
                  "TO_AMO":"Switching to AMO", "STOPPED":"Release keys, then A -> Y -> B"}
@@ -280,6 +281,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
                          capture_to_pd_s=now - source["capture_time"],
                          produce_to_pd_s=None if source.get("produced_time") is None else now - source["produced_time"],
                          source_frame_id=source.get("source_frame_id"), session_id=source.get("session_id"),
+                         visual_reset_id=source.get("visual_reset_id"),
                          sample_time_s=source.get("sample_time"), held=source.get("held", False))
         self.env.set_gains(kp, kd)
         if not self._real_mode:
@@ -399,6 +401,52 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
             if state == "TO_UFO" and self._done():
                 self._state("TRACKING", "UFO blend complete")
 
+    def _advance_with_visual_reset(self, data, ctrl, buttons, axes):
+        """B waits for an acknowledged new camera generation while AMO balances."""
+        controller = self._latent_ctrl()
+        if not getattr(controller, 'supports_visual_reset', False):
+            return self._advance(data, ctrl, buttons, axes)
+        edge = lambda name: buttons[name] and not self._previous_buttons[name]
+        waiting = self.real_state == 'RESETTING_VISION'
+        cancel = edge('Y') or edge('X')
+        if waiting and cancel:
+            self._begin_amo('visual reset cancelled by Y/X', data)
+            self._send(self._amo_target(data, dict.fromkeys(AXES, 0.)), 'AMO', blend=True)
+            return
+        if edge('B') and not cancel and self.real_state in (
+                'AMO', 'SETTLING', 'CALIBRATING', 'TO_UFO', 'TRACKING', 'RESETTING_VISION'):
+            self._visual_reset_request = controller.request_visual_reset()
+            self._visual_reset_started = self._clock()
+            self._visual_reset_axes = self._last_axes.copy()
+            self._begin_amo('B: reset visual history', data)
+            self._begin('RESETTING_VISION', f'B visual reset {self._visual_reset_request}',
+                        data, self.cfg.switch_seconds)
+            self.counts['visual_reset_requests'] += 1
+            waiting = True
+        if not waiting:
+            return self._advance(data, ctrl, buttons, axes)
+        source = ctrl['LatentCtrl']
+        ready = (source.get('visual_reset_id') == self._visual_reset_request
+                 and source.get('visual_reset_ready') and not source.get('held')
+                 and self._valid_source(source))
+        elapsed = self._clock() - self._visual_reset_started
+        if ready and self._done():
+            self._state('AMO', 'visual reset acknowledged; post-reset reference ready')
+            # Re-enter the existing B transition exactly once with the NEW session.
+            previous = self._previous_buttons
+            self._previous_buttons = {**previous, 'B': False}
+            try:
+                self._advance(data, ctrl, {**buttons, 'B': True}, axes)
+            finally:
+                self._previous_buttons = previous
+            return
+        if elapsed > self.cfg.visual_reset_timeout_s:
+            self.counts['visual_reset_timeouts'] += 1
+            self._begin_amo('visual reset timeout; press B to retry', data)
+        alpha = self._smooth(elapsed / self.cfg.settle_seconds)
+        command = {k: v * (1-alpha) for k, v in self._visual_reset_axes.items()}
+        self._send(self._amo_target(data, command), 'AMO', blend=True)
+
     def step(self, dry_run=False):
         buttons = self._previous_buttons.copy()
         self._feedback_valid_cycle = False
@@ -421,7 +469,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
                 return
             if self.cfg.do_safety_check and not self._attitude_is_valid():
                 raise ValueError("Invalid or fallen base attitude")
-            self._advance(data, ctrl, buttons, axes)
+            self._advance_with_visual_reset(data, ctrl, buttons, axes)
         except Exception as exc:
             logger.exception("UFO/AMO control fault")
             self._stop(str(exc), True)

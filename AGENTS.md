@@ -51,6 +51,9 @@
 - SensorMujocoEnv 使用独立渲染 MjData，短锁复制状态、锁外 GL/录像；不能持物理锁等待窗口。公共渲染仍是 MujocoEnv 的功能。
 - 模型、缓存、输出留在本仓库 `.local/` 或已有 assets 路径；不向 my_data/my_modle 新建文件，不修改供应包源码与哈希。original_pipeline 中仍有共享特征模型和 B，不可按旧接口名称整目录删除。
 - 用户指定的 sim `--record` 录像例外：保存到本仓库 `output/record/<控制模型>_<视觉模型>/<时间戳>/`，不提交 Git。RGB 在上、独立状态渲染的机器人在下，保留真实时间延迟。录制进程独立于控制；物理锁内只复制状态，不渲染、编码或等待 IPC。
+- teacher sim `--display_ref` 使用独立 RGB+参考/执行跟随/固定四视图窗口，复用录像合成，替代原生 sim 单视图；无 `--record` 不编码。real 保留原始参考窗口。参考仅 `mj_forward`，不经过 B、IK 或控制策略。
+  首帧和每次 B 重置后建立显示用 yaw/XY 基准，固定视图共享 FOV/网格/START，跟随无网格；保存未变换的原始参考与对齐历史。
+- teacher 本地 M0+AMO/V8/C_full4 的 B 操作先进入 RESETTING_VISION，在 AMO 中等待视觉清空 TCAM/姿态/检测缓存并确认新会话；只接受重置后新采集的非 held 有效帧，再启动原标定。5s 超时回 AMO，Y/X 取消、R2 优先；无 SSH/文件/M0 无 AMO 流程的自动重置扩展。
 - 验证优先单元、离线模型、MuJoCo；DDS 测试只能强制 lo/domain 121/禁用组播。软件通过不代表真机站稳或持续动作通过。
 
 - C_full4 CLI 为 `--policy-version c-full4`，配置后缀 `_c_full4`。它用 725 维输入修正 z、按原 z 范数归一化后运行冻结 Actor，不使用 V8 动作残差。`UfoHeadingPolicy` 共用历史/yaw，`UfoCFull4Pipeline` 复用 V8 AHRS 生命周期；真机不再执行独立启动预检或读取 readiness 文件；`--sensor-clock` 显式传入运行环境，授权和运行时检查保留。供应源码及 best.pt 保持哈希不变。

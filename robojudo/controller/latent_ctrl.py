@@ -70,6 +70,17 @@ class LatentCtrl(Controller):
         else:
             raise ValueError(f"Unknown latent source: {cfg_ctrl.source}")
         self.reset()
+        from robojudo.video.visual_reset import ENV, VisualResetClient
+        endpoint = os.environ.get(ENV)
+        self.visual_reset = VisualResetClient(self.socket, endpoint) if self.socket and endpoint else None
+
+    @property
+    def supports_visual_reset(self):
+        return getattr(self, 'visual_reset', None) is not None
+
+    def request_visual_reset(self):
+        self.reset()
+        return self.visual_reset.request()
 
     def reset(self):
         self.play_time = 0.0
@@ -94,16 +105,26 @@ class LatentCtrl(Controller):
         self.playing = bool(enabled)
 
     def _poll_socket(self):
+        from robojudo.video.visual_reset import ACK
+        reset = getattr(self, 'visual_reset', None)
+        if reset:
+            reset.retry()
         while True:
             try:
                 packet = self.socket.recv(MAX_PACKET_BYTES + 1)
             except BlockingIOError:
                 break
+            if packet.startswith(ACK):
+                if reset:
+                    reset.acknowledge(packet)
+                continue
             try:
                 item = decode_packet(packet)
             except ValueError:
                 continue
             if item.variant != self.cfg_ctrl.variant:
+                continue
+            if reset and not reset.accept(item):
                 continue
             if item.session_id != self.source_session:
                 self.source_session = item.session_id
@@ -142,6 +163,8 @@ class LatentCtrl(Controller):
             self.produced_time = item.produced_time
             self.received_time = time.monotonic()
             self.ended = item.eof
+            if reset and reset.request_id and not item.person_lost and not item.held and not item.eof:
+                reset.ready = True
 
     def _poll_tcp(self):
         active_session = self.tcp_receiver.active_session()
@@ -225,7 +248,10 @@ class LatentCtrl(Controller):
                  and idle <= self.cfg_ctrl.stale_seconds)
         if self.tcp_receiver is not None:
             valid = valid and self.tcp_receiver.link_ready()
+        reset = getattr(self, 'visual_reset', None)
         return {"z": self.z.copy() if valid else None, "valid": valid, "ended": self.ended,
+                "visual_reset_id": reset.request_id if reset else None,
+                "visual_reset_ready": bool(reset and reset.ready and valid),
                 "person_lost": self.person_lost,
                 "frame_id": self.frame_id, "age": age, "capture_time": self.capture_time,
                 "held": held, "freshness_age": freshness_age,

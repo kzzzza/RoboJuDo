@@ -9,6 +9,7 @@ class G1UfoAmoPipelineCfg(RlPipelineCfg):
     init_seconds: float = Field(default=3.0, gt=0)
     switch_seconds: float = Field(default=.5, gt=0)
     settle_seconds: float = Field(default=.5, gt=0)
+    visual_reset_timeout_s: float = Field(default=5., gt=0)
     neutral_seconds: float = Field(default=.5, gt=0)
     stick_deadzone: float = Field(default=.1, gt=0, lt=1)
 

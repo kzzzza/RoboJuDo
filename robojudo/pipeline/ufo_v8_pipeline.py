@@ -353,7 +353,7 @@ class UfoV8Pipeline(UfoAmoPipeline):
                 self.policy.policy.update_sensor(self._estimate)
             if self.cfg.do_safety_check and not self._attitude_is_valid():
                 raise ValueError("Invalid or fallen base attitude")
-            self._advance(data, ctrl, buttons, axes)
+            self._advance_with_visual_reset(data, ctrl, buttons, axes)
         except Exception as exc:
             logger.exception("%s control fault", self.version_label)
             self._stop(str(exc), True)

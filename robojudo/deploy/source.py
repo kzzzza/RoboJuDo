@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments
+from robojudo.deploy.options import add_vision_arguments, validate_display_ref
 from robojudo.video.latent_packet import VARIANTS
 from robojudo.video.backends import backend_type
 
@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--output-dir", help="Save emitted streaming z and frame indices for comparison")
     add_vision_arguments(parser)
     args = parser.parse_args()
+    validate_display_ref(args, parser)
     if args.show_detection_box and (args.camera is None or not args.show_camera):
         parser.error("--show-detection-box requires --camera and --show-camera")
     if args.emit_root and (not {"root_position", "root_quaternion"}.issubset(backend_type(args.variant).outputs)
@@ -59,6 +60,7 @@ def main():
     project_root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(project_root / "robojudo/video"))
     sys.path.insert(0, str(project_root))
+    render_cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
     if args.emit_root:
         os.environ["OPENBLAS_NUM_THREADS"]="1"
         from robojudo.video.cpu_affinity import pin_cpu
@@ -66,6 +68,7 @@ def main():
     tunnel = None
     preview = None
     worker = None
+    reset_server = None
     try:
         if args.show_camera:
             from robojudo.video.vision_source import CameraPreview
@@ -95,6 +98,12 @@ def main():
         if args.check_runtime:
             print(f"Vision runtime ready: {args.variant}, {args.vision_profile}", flush=True)
             return
+        from robojudo.video.visual_reset import ENV, VisualResetServer
+        if os.environ.get(ENV) and args.camera is not None and not args.ssh_target:
+            reset_server = VisualResetServer(os.environ[ENV])
+            worker.worker.reset_server = reset_server
+        if args.display_ref:
+            worker.start_reference_display(allowed_cpus=render_cpus)
         if args.ready_file:
             ready=Path(args.ready_file)
             ready.parent.mkdir(parents=True,exist_ok=True)
@@ -110,6 +119,8 @@ def main():
                            tcp_host="127.0.0.1" if tunnel is not None else None,
                            tcp_port=args.tcp_port, healthcheck=check_tunnel if tunnel is not None else None)
     finally:
+        if reset_server is not None:
+            reset_server.close()
         if worker is not None:
             worker.close()
         if preview is not None:

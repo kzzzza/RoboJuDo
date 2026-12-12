@@ -80,16 +80,22 @@ def main():
         vision_cmd.append("--show-camera")
     if args.show_detection_box:
         vision_cmd.append("--show-detection-box")
+    if args.display_ref:
+        vision_cmd.append("--display_ref")
 
     control = vision = recording = None
     environment=os.environ.copy()
+    if args.variant == 'teacher':
+        from robojudo.video.visual_reset import ENV
+        environment[ENV] = str(socket_path) + '.reset'
     environment["PYTHONPATH"] = str(root) + os.pathsep + environment.get("PYTHONPATH", "")
     if advanced:
         environment.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1",PYTHONDONTWRITEBYTECODE="1")
     try:
-        if args.record:
+        if args.record or args.display_ref:
             from robojudo.video.sim_recording import RecordingSession
-            recording = RecordingSession(args.policy_version, args.variant, python=root / args.control_python)
+            recording = RecordingSession(args.policy_version, args.variant, python=root / args.control_python,
+                                         with_reference=args.display_ref, record=args.record, display=args.display_ref)
             environment.update(recording.environment)
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
             if advanced:

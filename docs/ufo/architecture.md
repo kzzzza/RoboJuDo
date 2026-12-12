@@ -65,6 +65,20 @@ VISION_BACKENDS["new-model"] = "NewBackend"
 
 ## teacher 接入
 
+sim 的 `--display_ref` 由启动器创建独立比较显示进程，复用 `sim_recording` 的 RGB/状态/原始姿态
+传输和四视图合成。无 `--record` 时不启动 ffmpeg、不保存逐帧文件；有录制时同一张图送 HighGUI/编码器。
+`run_pipeline` 关闭重复的原生 sim 渲染，键盘 Controller 不变。real 保留独立原始参考显示进程。
+视觉只以非阻塞数据报发送 Decoder 同帧根姿态/关节；渲染使用独立 MjModel/MjData，仅 `mj_forward`。
+显示/编码/文件写入均在独立进程，控制锁内仍只复制状态。
+`recording_views` 在首帧和每次明确 B 重置后的首帧建立显示用 SE(2) 基准；轮内保持固定，
+原始包与模型输入不变。普通人物丢失会话不重设显示基准。对齐历史与相机参数保存到元数据。
+
+`visual_reset` 是独立本地请求/确认通道，RZ02/RZ03 格式不变。
+teacher camera/workstation 子进程通过 `UFO_VISION_RESET_SOCKET` 共享端点；LatentCtrl 非阻塞请求并
+按同一编号重试，推理线程重置后幂等确认新会话和截止采集时间。接收端屏蔽确认前/旧采集/旧会话包，
+直到有效非 held 新帧可用。AMO 公共外层处理 RESETTING_VISION，完成后注入一次原生 B 状态转换；
+V8/C_full4 此时才选择新会话并执行 AHRS 标定。超时回 AMO，取消/停止不允许迟到确认自动启动。
+
 `TeacherBackend` 惰性注册，声明 z/root_position/root_quaternion，协议编号为 5；
 M0、V8、C_full4 通过同一能力检查，普通/加速 worker 共用采集、预览、录制、丢人与发送。
 

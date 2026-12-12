@@ -45,6 +45,8 @@ def select_control(args, parser):
     if getattr(args, "sensor_clock", "tick") != "tick" and not model.supports_sensor_clock:
         parser.error("--sensor-clock dds-source requires --policy-version v8 or c-full4")
     args.variant = args.variant or model.default_vision
+    from .options import validate_display_ref
+    validate_display_ref(args, parser)
     try:
         validate_reference(model, args.variant)
     except ValueError as exc:

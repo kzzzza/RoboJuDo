@@ -94,6 +94,17 @@ class TeacherWorkerMixin:
     STRIDE = 1
     CONTEXT_STRIDE = 4
 
+    def process(self, source, *, finalize=True, on_frame=None):
+        for batch in super().process(source, finalize=finalize, on_frame=on_frame):
+            publisher = getattr(self, "reference_publisher", None)
+            if publisher is not None:
+                sample, z, eof = batch[-1]
+                publisher.publish(sample, self.head.last_state if z is not None else None,
+                                  self.session_id, eof=eof,
+                                  reset_id=getattr(self, 'visual_reset_id', None),
+                                  reset_at=getattr(self, 'visual_reset_at', None))
+            yield batch
+
     def _load_head(self):
         return TeacherDecoderB(self.bundle, self.device)
 

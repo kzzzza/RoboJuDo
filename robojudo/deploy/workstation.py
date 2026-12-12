@@ -68,6 +68,9 @@ def main():
     if advanced:
         environment["OPENBLAS_NUM_THREADS"] = "1"
     socket_path = Path(f"/tmp/robojudo_workstation_{os.getpid()}.sock")
+    if args.variant == 'teacher':
+        from robojudo.video.visual_reset import ENV
+        environment[ENV] = str(socket_path) + '.reset'
     control_log = output / "control.log"
     vision_log = output / "vision.log"
     control = vision = None
@@ -91,6 +94,8 @@ def main():
                 command.append("--show-camera")
             if args.show_detection_box:
                 command.append("--show-detection-box")
+            if args.display_ref:
+                command.append("--display_ref")
             if advanced:
                 ready=output/"vision-ready.json"
                 command += ["--ready-file",str(ready)]

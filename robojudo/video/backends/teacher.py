@@ -14,6 +14,7 @@ class TeacherBackend(TcnBackend):
     reference_max_age_s = .5
 
     def __init__(self, options):
+        self.reference_display = None
         from robojudo.video.teacher import TeacherVisionWorker, FastTeacherVisionWorker
 
         fast = options.vision_profile == "low-latency" or (
@@ -26,3 +27,21 @@ class TeacherBackend(TcnBackend):
                 detector_backend=options.detector_backend)
         else:
             self.worker = TeacherVisionWorker(Path(options.packages), self.variant, options.device)
+
+    def start_reference_display(self, *, allowed_cpus=None):
+        import os
+        from robojudo.video.reference_display import ReferenceDisplay, ReferencePublisher, RECORD_REFERENCE_ENV
+        from robojudo.video.sim_recording import SOCKET_ENV, DISPLAY_ENV
+        if os.environ.get(DISPLAY_ENV) != '1':
+            self.reference_display = ReferenceDisplay(allowed_cpus=allowed_cpus)
+        recorder = os.environ.get(SOCKET_ENV) if os.environ.get(RECORD_REFERENCE_ENV) == "1" else None
+        self.worker.reference_publisher = ReferencePublisher(self.reference_display.socket_path if self.reference_display else None,
+                                                            self.worker.head.adapter, recorder)
+
+    def close(self):
+        publisher = getattr(self.worker, "reference_publisher", None)
+        if publisher:
+            publisher.close()
+        if self.reference_display:
+            self.reference_display.close()
+        super().close()

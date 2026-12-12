@@ -136,6 +136,15 @@ class VisionWorker:
         self.last_emitted = -1
         self.last_output_sample = None
 
+    def reset_for_calibration(self):
+        self.reset_stream()
+        self.last_box = self.detected_box = None
+        self.missing_boxes = self._missing_frames = 0
+        self.person_loss_reported = False
+        for tracker in getattr(getattr(getattr(self, 'detector', None), 'predictor', None), 'trackers', ()):
+            tracker.reset()
+        self.resets += 1
+
     def _feature(self, frame, *, allow_missing=False):
         import cv2
 
@@ -293,6 +302,12 @@ class VisionWorker:
     def process(self, source, *, finalize=True, on_frame=None):
         pending = []
         for frame in source:
+            reset_server = getattr(self, 'reset_server', None)
+            if reset_server:
+                if reset_server.poll(self):
+                    pending.clear()
+                if frame.captured_at < reset_server.cutoff:
+                    continue
             self.frame_count += 1
             if self.first_capture_time is None:
                 self.first_capture_time = frame.captured_at

@@ -101,7 +101,8 @@ def test_backpressure_is_dropped_instead_of_raising():
     assert (sender.sent, sender.dropped) == (0, 1)
 
 
-def test_camera_launcher_passes_recording_only_to_children(monkeypatch, tmp_path):
+@pytest.mark.parametrize("display_ref", [False, True])
+def test_camera_launcher_passes_recording_only_to_children(monkeypatch, tmp_path, display_ref):
     import sys
     from pathlib import Path
 
@@ -126,9 +127,12 @@ def test_camera_launcher_passes_recording_only_to_children(monkeypatch, tmp_path
     monkeypatch.setattr(recording, "RecordingSession", start_recording)
     monkeypatch.setattr(camera.subprocess, "Popen", spawn)
     monkeypatch.setattr(camera, "_stop", lambda _: None)
-    monkeypatch.setattr(sys, "argv", ["camera", "--record", "--no-preview", "--output", str(tmp_path)])
+    monkeypatch.setenv("DISPLAY", ":test")
+    monkeypatch.setattr(sys, "argv", ["camera", "--record", "--no-preview", "--output", str(tmp_path),
+                                     *(["--variant", "teacher", "--display_ref"] if display_ref else [])])
     camera.main()
-    assert created[0][0] == ("m0", "tcn")
+    assert created[0][0] == ("m0", "teacher" if display_ref else "tcn")
+    assert created[0][1]["with_reference"] is display_ref
     assert len(commands) == 2
     assert all(env[SOCKET_ENV] == "test-recording.sock" for _, env in commands)
     session.close.assert_called_once()
