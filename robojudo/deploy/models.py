@@ -24,8 +24,6 @@ class ControlModel:
 
 CONTROL_MODELS = {
     "m0": ControlModel("UfoM0Policy", "tcn", frozenset({"z"})),
-    "v8": ControlModel("UfoV8Policy", "tcn-gru", frozenset({"z", "root_quaternion"}),
-                       "_v8", True, True, True, "robojudo.video.v8_assets"),
     "c-full4": ControlModel("UfoCFull4Policy", "tcn-gru", frozenset({"z", "root_quaternion"}),
                             "_c_full4", True, True, True,
                             "robojudo.video.c_full4_assets"),
@@ -41,9 +39,9 @@ def validate_reference(model, variant):
 def select_control(args, parser):
     model = CONTROL_MODELS[args.policy_version]
     if args.policy_path is not None and not model.supports_policy_path:
-        parser.error("--policy-path requires --policy-version v8 or c-full4")
+        parser.error("--policy-path requires --policy-version c-full4")
     if getattr(args, "sensor_clock", "tick") != "tick" and not model.supports_sensor_clock:
-        parser.error("--sensor-clock dds-source requires --policy-version v8 or c-full4")
+        parser.error("--sensor-clock dds-source requires --policy-version c-full4")
     args.variant = args.variant or model.default_vision
     from .options import validate_display_ref
     validate_display_ref(args, parser)
@@ -67,7 +65,7 @@ def configure_policy_options(cfg, args):
         cfg.env.sensor_clock = sensor_clock
     if model is None:
         if args.policy_path is not None:
-            raise ValueError("--policy-path requires a V8 or C_full4 configuration")
+            raise ValueError("--policy-path requires a C_full4 configuration")
         return
     args.latent_variant = args.latent_variant or model.default_vision
     validate_reference(model, args.latent_variant)
@@ -83,5 +81,5 @@ def configure_policy_options(cfg, args):
             cfg.visual_timeout_s = budget
     if args.policy_path is not None:
         if not model.supports_policy_path:
-            raise ValueError("--policy-path requires a V8 or C_full4 configuration")
+            raise ValueError("--policy-path requires a C_full4 configuration")
         cfg.policy.policy_path = str(model.assets().resolve_policy(args.policy_path, cfg.policy.model_dir))

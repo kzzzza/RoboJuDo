@@ -138,7 +138,7 @@ def test_visual_reset_cancel_timeout_and_no_late_automatic_handoff(pipeline):
     assert p.real_state=='AMO' and not p._fault_stop
     assert p.counts['visual_reset_timeouts']==1 and p.counts['UFO_inferences']==0
 
-from test_ufo_v8_state import pipeline as heading_pipeline
+from test_ufo_heading_state import pipeline as heading_pipeline
 
 
 def test_heading_calibration_anchors_only_new_visual_session(heading_pipeline):

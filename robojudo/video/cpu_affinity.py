@@ -56,3 +56,63 @@ def pin_cpu(role):
         cpu = candidates[index % len(candidates)]
     os.sched_setaffinity(0, {cpu})
     return cpu
+
+
+def actor_worker_cpu(allowed):
+    """Use a spare physical performance core, separate from control/IMU/vision."""
+    if allowed is None:
+        return None
+    override = cpu_override("ACTOR")
+    topology = []
+    for cpu in sorted(allowed):
+        base = Path(f"/sys/devices/system/cpu/cpu{cpu}")
+        try:
+            topology.append(
+                (
+                    cpu,
+                    int((base / "cpufreq/cpuinfo_max_freq").read_text()),
+                    (
+                        int((base / "topology/physical_package_id").read_text()),
+                        int((base / "topology/core_id").read_text()),
+                    ),
+                )
+            )
+        except OSError:
+            if override is not None:
+                raise ValueError("Cannot verify the Heading Actor CPU's physical-core topology") from None
+            return None
+    if not topology:
+        return None
+    maximum = max(v[1] for v in topology)
+    cores = {}
+    performance = []
+    # Match the existing shared pin_cpu() defaults exactly when locating the
+    # reserved logical CPUs; compare their full socket/core identity below.
+    default_cores, defaults = set(), []
+    for cpu, freq, core in topology:
+        if freq >= 0.8 * maximum and core not in cores:
+            cores[core] = cpu
+            performance.append(cpu)
+        if freq >= 0.8 * maximum and core[1] not in default_cores:
+            default_cores.add(core[1])
+            defaults.append(cpu)
+    physical = {cpu: core for cpu, _, core in topology}
+    reserved = {
+        int(cpu_override(role, defaults[index % len(defaults)]))
+        for role, index in (("CONTROL", 1), ("ESTIMATOR", 2), ("VISION", 3))
+    }
+    if not reserved.issubset(physical):
+        raise ValueError("A reserved Heading control/IMU/vision CPU is unavailable")
+    reserved_cores = {physical[cpu] for cpu in reserved}
+    if override is not None:
+        selected = int(override)
+        if selected not in physical or physical[selected] in reserved_cores:
+            raise ValueError(
+                "Heading Actor worker CPU must be available and on a separate physical core from control/IMU/vision"
+            )
+        return selected
+    if len(performance) > 4:
+        for cpu in performance[4:] + performance[:4]:
+            if physical[cpu] not in reserved_cores:
+                return cpu
+    return None

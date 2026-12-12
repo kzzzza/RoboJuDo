@@ -4,10 +4,9 @@ from robojudo.config import cfg_registry
 
 from robojudo.controller.ctrl_cfgs import KeyboardCtrlCfg, LatentCtrlCfg, UnitreeCtrlCfg
 from robojudo.pipeline.pipeline_cfgs import RlPipelineCfg
-from .policy.g1_ufo_v8_policy_cfg import G1UfoV8PolicyCfg
 from .policy.g1_ufo_c_full4_policy_cfg import G1UfoCFull4PolicyCfg
-from .env.g1_ufo_sensor_env_cfg import G1SensorMujocoEnvCfg, G1V8WorkstationEnvCfg
-from .pipeline.g1_ufo_pipeline_cfg import G1UfoAmoPipelineCfg, G1UfoV8PipelineCfg, G1UfoCFull4PipelineCfg
+from .env.g1_ufo_sensor_env_cfg import G1SensorMujocoEnvCfg, G1SensorWorkstationEnvCfg
+from .pipeline.g1_ufo_pipeline_cfg import G1UfoAmoPipelineCfg, G1UfoCFull4PipelineCfg
 
 from .env.g1_ufo_m0_env_cfg import G1UfoM0MujocoEnvCfg, G1UfoM0RealEnvCfg, G1UfoWorkstationEnvCfg
 from .policy.g1_ufo_m0_policy_cfg import G1UfoM0PolicyCfg
@@ -83,30 +82,13 @@ class g1_ufo_video_camera_amo(g1_ufo_video_real_workstation_amo):
 
 
 @cfg_registry.register
-class g1_ufo_video_real_workstation_v8(g1_ufo_video_real_workstation_amo, G1UfoV8PipelineCfg):
-    pipeline_type: str = "UfoV8Pipeline"
-    policy: G1UfoV8PolicyCfg = G1UfoV8PolicyCfg()
-    env: G1V8WorkstationEnvCfg = G1V8WorkstationEnvCfg()
+class g1_ufo_video_real_workstation_c_full4(g1_ufo_video_real_workstation_amo, G1UfoCFull4PipelineCfg):
+    pipeline_type: str = "UfoCFull4Pipeline"
+    policy: G1UfoCFull4PolicyCfg = G1UfoCFull4PolicyCfg()
+    env: G1SensorWorkstationEnvCfg = G1SensorWorkstationEnvCfg()
     do_safety_check: bool = False
     ctrl: list = [UnitreeCtrlCfg(triggers={}, combination_init_buttons=[]),
                   LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.2, max_age_seconds=.2)]
-
-
-@cfg_registry.register
-class g1_ufo_video_camera_v8(g1_ufo_video_real_workstation_v8):
-    env: G1SensorMujocoEnvCfg = G1SensorMujocoEnvCfg(render=True)
-    auto_debug_mode: bool = False
-    video_real_enabled: bool = False
-    sim_initial_support: bool = True
-    ctrl: list = [KeyboardCtrlCfg(triggers={}),
-                  LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.2, max_age_seconds=.2)]
-
-
-
-@cfg_registry.register
-class g1_ufo_video_real_workstation_c_full4(g1_ufo_video_real_workstation_v8, G1UfoCFull4PipelineCfg):
-    pipeline_type: str = "UfoCFull4Pipeline"
-    policy: G1UfoCFull4PolicyCfg = G1UfoCFull4PolicyCfg()
 
 
 @cfg_registry.register

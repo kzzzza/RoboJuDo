@@ -10,12 +10,12 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import torch
-from test_ufo_v8_policy import reference
+from test_ufo_heading_policy import reference
 from test_workstation_cli import load_script
 
 from robojudo.config.config_manager import ConfigManager
 from robojudo.deploy.models import CONTROL_MODELS, configure_policy_options, validate_reference
-from robojudo.estimation import v8_math
+from robojudo.estimation import ahrs_math
 from robojudo.pipeline.ufo_c_full4_pipeline import UfoCFull4Pipeline
 from robojudo.policy.ufo_c_full4_policy import UfoCFull4Policy, ZCorrection
 from robojudo.video import c_full4_assets as assets
@@ -75,7 +75,7 @@ def test_full_sensor_history_correction_actor_and_actual_targets_match_author(so
     force = np.array([0.1, -0.2, 9.807], np.float32)
     bias = np.array([0.001, -0.002, 0.003], np.float32)
     expected.reset(force, gyro_bias=bias)
-    qhat = v8_math.stationary_initialization(torch.from_numpy(force)[None])
+    qhat = ahrs_math.stationary_initialization(torch.from_numpy(force)[None])
     policy.anchor(None, reference(yaw=2.9))
     rng = np.random.default_rng(16000)
     max_error = dict(local=0.0, corrected_z=0.0, raw_action=0.0, target=0.0, ahrs=0.0)
@@ -84,7 +84,7 @@ def test_full_sensor_history_correction_actor_and_actual_targets_match_author(so
             gyro = np.array([0.02 * np.sin(step * 0.1), -0.03, 0.1], np.float32)
             measured_force = force + rng.normal(0, 0.01, 3).astype(np.float32)
             expected.imu_tick(gyro, measured_force)
-            qhat = v8_math.ahrs(qhat, torch.from_numpy(gyro - bias)[None], torch.from_numpy(measured_force)[None])
+            qhat = ahrs_math.ahrs(qhat, torch.from_numpy(gyro - bias)[None], torch.from_numpy(measured_force)[None])
         torch.testing.assert_close(qhat, expected.orientation, atol=0, rtol=0)
         q = policy.default_pos.astype(np.float32) + rng.normal(0, 0.01, 29).astype(np.float32)
         dq = rng.normal(0, 0.02, 29).astype(np.float32)
@@ -92,7 +92,7 @@ def test_full_sensor_history_correction_actor_and_actual_targets_match_author(so
         z *= 16 / np.linalg.norm(z)
         frame = step // 2
         command = frame * 0.04
-        policy.update_sensor(dict(ready=True, R=v8_math.matrix(qhat)[0].numpy(), q=q, dq=dq, omega=gyro - bias))
+        policy.update_sensor(dict(ready=True, R=ahrs_math.matrix(qhat)[0].numpy(), q=q, dq=dq, omega=gyro - bias))
         obs, extras = policy.get_observation(None, {"LatentCtrl": reference(frame, 2.9 + command, z=z)})
         before = policy.last_action.copy()
         out = expected.step(q, dq, z, command)
@@ -248,6 +248,6 @@ def test_camera_visual_age_budget_reaches_pipeline_without_changing_real(monkeyp
 
 
 def test_other_heading_configs_keep_existing_visual_budget():
-    for name in ["g1_ufo_video_camera_v8", "g1_ufo_video_real_workstation_v8", "g1_ufo_video_real_workstation_c_full4"]:
+    for name in ["g1_ufo_video_real_workstation_c_full4"]:
         cfg = ConfigManager(name).get_cfg()
         assert cfg.visual_timeout_s == cfg.ctrl[-1].stale_seconds == cfg.ctrl[-1].max_age_seconds == 0.2

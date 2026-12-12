@@ -202,9 +202,8 @@ python submodule_install.py
 `RoboJuDo` is a modular framework where tasks can be flexibly defined by composing configuration files.  
 In the following, we use the deployment on G1 as an example.
 
-For UFO control with M0, V8 or C_full4 and TCN, TCN-GRU or teacher vision, see the
-[UFO deployment overview](docs/ufo/README.md). Existing M0/V8 launch commands remain supported;
-`--policy-version v8` selects C64 by default and `--policy-path` selects another compatible checkpoint.
+For UFO control with M0 or C_full4 and TCN, TCN-GRU or teacher vision, see the
+[UFO deployment overview](docs/ufo/README.md). Use `--policy-version m0` or `--policy-version c-full4`; retired V8 selections are rejected.
 
 <!-- 😎For module combinations, we provide ready-to-use config files that can be directly applied.  -->
 1. [Run Sim2Sim](#run-robojudo-on-simulation)

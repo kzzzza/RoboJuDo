@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from robojudo.video.c_full4_assets import MODEL_DIR, verify_c_full4, verify_source  # noqa: E402
 from robojudo.video.model_assets import digest  # noqa: E402
-from robojudo.video.v8_assets import ACTOR_SHA, V8_DIR  # noqa: E402
+from robojudo.video.c_full4_assets import ACTOR_SHA  # noqa: E402
 
 
 def install(archive, destination=MODEL_DIR, actor=None):
@@ -20,7 +20,7 @@ def install(archive, destination=MODEL_DIR, actor=None):
     candidates = (
         [Path(actor).expanduser()]
         if actor
-        else [V8_DIR / "models/ufo_policy.onnx", ROOT / "assets/models/g1/ufo_m0/FBcprAuxModel.onnx"]
+        else [ROOT / "assets/models/g1/ufo_m0/FBcprAuxModel.onnx"]
     )
     selected = next((p for p in candidates if p.is_file() and digest(p) == ACTOR_SHA), None)
     if selected is None:

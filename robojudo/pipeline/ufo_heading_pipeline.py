@@ -1,4 +1,4 @@
-"""AMO -> static IMU calibration -> M0 + heading residual, one guarded writer."""
+"""AMO -> static IMU calibration -> heading-conditioned control, one guarded writer."""
 
 import gc
 import torch
@@ -10,22 +10,20 @@ import numpy as np
 
 from robojudo.video.latent_packet import reference_time
 
-from robojudo.pipeline import pipeline_registry
 from robojudo.pipeline.ufo_yaw_trim import ManualYawTrimInput
 from robojudo.pipeline.ufo_amo_pipeline import AXES, UfoAmoPipeline
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.estimation.sensor_stream import DeviceTickClock, SensorSample
 from robojudo.video.cpu_affinity import pin_cpu
-from robojudo.video.v8_assets import actor_worker_cpu
-from robojudo.estimation.v8_sensor import EstimatorProcess
+from robojudo.video.cpu_affinity import actor_worker_cpu
+from robojudo.estimation.ahrs_sensor import EstimatorProcess
 
 logger = logging.getLogger(__name__)
 
 
-@pipeline_registry.register
-class UfoV8Pipeline(UfoAmoPipeline):
-    version_label = "V8"
-    policy_version = "v8"
+class UfoHeadingPipeline(UfoAmoPipeline):
+    version_label = "Heading"
+    policy_version = "heading"
 
     def __init__(self, cfg, *, clock=None):
         self._calibration_visual_session = None
@@ -104,13 +102,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
 
     def _send(self, target, mode, ctrl=None, blend=False):
         self._send_estimated(target, mode, ctrl, blend)
-        if mode == "UFO":
-            policy = self.policy.policy
-            self.video_metrics[-1].update(
-                **policy.yaw_metrics(),
-                residual_max=float(np.max(np.abs(policy.last_residual))),
-                policy_sha256=policy.policy_sha256,
-            )
 
     def metrics(self):
         result = self._estimator_metrics()

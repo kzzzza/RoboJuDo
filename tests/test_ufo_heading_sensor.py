@@ -1,12 +1,9 @@
-"""V8 pelvis AHRS equivalence, stationary calibration and stream/process guards."""
+"""Heading pelvis AHRS equivalence, stationary calibration and stream/process guards."""
 
 import queue
-import sys
 import threading
 import time
 import types
-import zipfile
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +11,8 @@ import torch
 
 from robojudo.environment.utils.g1_dds import G1DdsError, G1SourceClock
 from robojudo.estimation.sensor_stream import EstimatorFault, SensorResampler, SensorSample
-from robojudo.estimation.v8_math import ahrs, matrix, stationary_initialization
-from robojudo.estimation.v8_sensor import (
+from robojudo.estimation.ahrs_math import ahrs, matrix, stationary_initialization
+from robojudo.estimation.ahrs_sensor import (
     ARRAYS,
     HEADER,
     IMU_OFFSET,
@@ -26,7 +23,6 @@ from robojudo.estimation.v8_sensor import (
     SensorEngine,
 )
 
-ARCHIVE = Path("/home/kz/下载/ufo-ac-abc.zip")
 
 
 def sample(t, gyro=None, force=None, dq=0.0):
@@ -42,24 +38,15 @@ def sample(t, gyro=None, force=None, dq=0.0):
 
 @pytest.fixture(scope="module")
 def supplied_math():
-    if not ARCHIVE.exists():
-        pytest.skip("User V8 archive is unavailable")
-    # These two reviewed modules contain only math/class definitions. Do not run
-    # the package's smoke program or hardware examples during a unit test.
-    model = types.ModuleType("_test_v8_model")
-    control = types.ModuleType("_test_v8_control")
-    with zipfile.ZipFile(ARCHIVE) as z:
-        exec(compile(z.read("ufo-ac-abc/model.py"), "v8-package/model.py", "exec"), model.__dict__)
-        previous = sys.modules.get("model")
-        try:
-            sys.modules["model"] = model
-            exec(compile(z.read("ufo-ac-abc/control.py"), "v8-package/control.py", "exec"), control.__dict__)
-        finally:
-            if previous is None:
-                sys.modules.pop("model", None)
-            else:
-                sys.modules["model"] = previous
-    return control
+    import importlib.util
+    from robojudo.video.c_full4_assets import MODEL_DIR, verify_c_full4
+    if not (MODEL_DIR / "example_inference.py").exists():
+        pytest.skip("Install C_full4 assets")
+    verify_c_full4()
+    spec = importlib.util.spec_from_file_location("_heading_reference_math", MODEL_DIR / "example_inference.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_math_matches_package_initialization_and_ticks(supplied_math):

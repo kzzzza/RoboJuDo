@@ -137,7 +137,7 @@ def test_teacher_same_frame_timestamps_hold_loss_reset_and_eof(cls):
     assert np.all(np.diff(w.head.calls) > 0)
 
 
-@pytest.mark.parametrize("version", ["m0", "v8", "c-full4"])
+@pytest.mark.parametrize("version", ["m0", "c-full4"])
 @pytest.mark.parametrize("real", [False, True])
 def test_teacher_config_capability_and_explicit_reference_budget(version, real):
     model = CONTROL_MODELS[version]
@@ -172,14 +172,14 @@ def test_teacher_launcher_routes_real_and_sim(monkeypatch, tmp_path, real):
     test_launchers_route_c_full4_and_same_frame_root(monkeypatch, tmp_path, real, "teacher")
 
 
-@pytest.mark.parametrize("version", ["v8", "c-full4"])
+@pytest.mark.parametrize("version", ["c-full4"])
 def test_teacher_socket_reference_reaches_heading_policy(chain, version):
     import socket
     import tempfile
     from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
     from robojudo.controller.latent_ctrl import LatentCtrl
     from robojudo.policy import policy_registry
-    from test_ufo_v8_runtime import measured_sensor, policy_config
+    from test_ufo_heading_runtime import measured_sensor, policy_config
 
     chain.reset()
     z, position, quaternion = chain.compute(torch.zeros(1024), 0.)

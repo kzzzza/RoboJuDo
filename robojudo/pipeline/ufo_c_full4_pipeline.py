@@ -1,13 +1,13 @@
-"""C_full4 uses the measured-state/AHRS lifecycle shared with V8."""
+"""C_full4 uses the measured-state/AHRS lifecycle for heading-conditioned control."""
 
 import numpy as np
 
 from robojudo.pipeline import pipeline_registry
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline
+from robojudo.pipeline.ufo_heading_pipeline import UfoHeadingPipeline
 
 
 @pipeline_registry.register
-class UfoCFull4Pipeline(UfoV8Pipeline):
+class UfoCFull4Pipeline(UfoHeadingPipeline):
     version_label = "C_full4"
     policy_version = "c-full4"
 

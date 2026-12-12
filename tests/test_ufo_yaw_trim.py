@@ -8,9 +8,9 @@ import torch
 
 from robojudo.pipeline.ufo_yaw_trim import ManualYawTrimInput
 from robojudo.policy.ufo_c_full4_policy import ZCorrection
-from robojudo.policy.ufo_v8_policy import HeadingResidual, UfoV8Policy
+from robojudo.policy.ufo_c_full4_policy import UfoCFull4Policy
 from test_ufo_amo import cycle, run_for
-from test_ufo_v8_state import pipeline, tracking  # noqa: F401
+from test_ufo_heading_state import pipeline, tracking  # noqa: F401
 
 
 def keyboard(*events):
@@ -54,7 +54,7 @@ def test_stick_requires_center_and_one_excursion_per_step():
         poll(float("nan"))
 
 
-@pytest.mark.parametrize("factory", [lambda: HeadingResidual(.05), ZCorrection])
+@pytest.mark.parametrize("factory", [ZCorrection])
 def test_fix_changes_error_features_only_and_zero_is_identical(factory):
     torch.manual_seed(7)
     net = factory().eval()
@@ -76,7 +76,7 @@ def test_fix_changes_error_features_only_and_zero_is_identical(factory):
 
 
 def test_policy_metrics_sign_and_calibration_reset():
-    policy = UfoV8Policy.__new__(UfoV8Policy)
+    policy = UfoCFull4Policy.__new__(UfoCFull4Policy)
     policy.reset()
     policy.estimated_yaw = np.deg2rad(10)
     policy.adjust_yaw_fix(np.deg2rad(-10))
@@ -93,7 +93,7 @@ def test_remote_trim_reaches_network_and_logs_then_recalibrates(pipeline):
     p = pipeline
     tracking(p)
     policy = p.policy.policy
-    network = policy.residual if p.policy_version == "v8" else policy.correction
+    network = policy.correction
     calls = []
     hook = network.register_forward_pre_hook(lambda _m, args: calls.append(args))
     cycle(p)  # center in TRACKING

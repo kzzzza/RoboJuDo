@@ -1,4 +1,4 @@
-"""Actual V8 GLFW/KeyboardCtrl regression; no camera or robot DDS participant."""
+"""Actual C_full4 GLFW/KeyboardCtrl regression; no camera or robot DDS participant."""
 
 import argparse
 import json
@@ -11,15 +11,15 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from ufo_v8_sim import reference_z
+from ufo_heading_sim import reference_z
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from robojudo.config.config_manager import ConfigManager  # noqa: E402
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline  # noqa: E402
+from robojudo.pipeline.ufo_c_full4_pipeline import UfoCFull4Pipeline  # noqa: E402
 from robojudo.video.latent_packet import encode_packet  # noqa: E402
-from robojudo.video.v8_assets import resolve_policy  # noqa: E402
+from robojudo.video.c_full4_assets import resolve_policy  # noqa: E402
 
 
 def run(output, *, policy_path=None, idle_seconds=3.0, tracking_seconds=1.0):
@@ -27,7 +27,7 @@ def run(output, *, policy_path=None, idle_seconds=3.0, tracking_seconds=1.0):
     report = dict(passed=False, camera_used=False, robot_connected=False, reference="offline-static-B-and-heading")
     durations, heights, rows = [], [], []
     pipeline = sender = None
-    endpoint = ROOT / f".local/ufo_v8/gui-{os.getpid()}.sock"
+    endpoint = ROOT / f".local/gui-{os.getpid()}.sock"
     stage = "startup"
     try:
         if not os.environ.get("DISPLAY"):
@@ -35,13 +35,13 @@ def run(output, *, policy_path=None, idle_seconds=3.0, tracking_seconds=1.0):
         assert idle_seconds >= 3 and tracking_seconds >= 1
         torch.set_num_threads(1)
         z = reference_z()
-        cfg = ConfigManager("g1_ufo_video_camera_v8").get_cfg()
+        cfg = ConfigManager("g1_ufo_video_camera_c_full4").get_cfg()
         assert cfg.env.is_sim and cfg.env.env_type == "SensorMujocoEnv"
-        assert cfg.env.render and cfg.pipeline_type == "UfoV8Pipeline"
+        assert cfg.env.render and cfg.pipeline_type == "UfoCFull4Pipeline"
         cfg.ctrl[-1].socket_path = str(endpoint)
         if policy_path is not None:
             cfg.policy.policy_path = str(resolve_policy(policy_path, cfg.policy.model_dir))
-        pipeline = UfoV8Pipeline(cfg)
+        pipeline = UfoCFull4Pipeline(cfg)
         viewer = pipeline.env.viewer
         assert viewer is not None and viewer.is_alive
         keyboard = pipeline.ctrl_manager.controllers["KeyboardCtrl"].inst
@@ -179,7 +179,7 @@ def run(output, *, policy_path=None, idle_seconds=3.0, tracking_seconds=1.0):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", nargs="?", default=str(ROOT / ".local/ufo_v8/gui-check.json"))
+    parser.add_argument("output", nargs="?", default=str(ROOT / ".local/gui-check.json"))
     parser.add_argument("--policy-path")
     parser.add_argument("--idle-seconds", type=float, default=3.0)
     parser.add_argument("--tracking-seconds", type=float, default=1.0)

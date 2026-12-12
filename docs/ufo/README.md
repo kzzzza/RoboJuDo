@@ -1,18 +1,16 @@
-# UFO 部署
+# UFO
 
-控制接口为原始 **M0**、**V8 yaw 残差策略**、**C_full4 selected16000 z 修正策略**，AMO 用作可选平衡与回退。视觉接口为 **TCN、TCN-GRU、teacher**。
+[模型下载（南京大学网盘）](https://box.nju.edu.cn/d/3bae802d127f4b18adeb/) · 解压位置见[环境准备](environment.md#3-下载并放置模型)。
 
-| 控制接口 | TCN | TCN-GRU | teacher | 辅助 AMO |
-| --- | --- | --- | --- | --- |
-| M0 | z | z | z | 可选 |
-| V8 | 不支持：缺少根姿态 | 同帧 z/root | 同帧 z/root | 必需 |
-| C_full4 | 不支持：缺少根姿态 | 同帧 z/root | 同帧 z/root | 必需 |
+| 文档 | 内容 |
+| --- | --- |
+| [环境准备](environment.md) | 安装环境、下载模型、解压位置、相机与 DDS |
+| [运行命令](deployment.md) | 五种组合的 sim / real 命令及可替换参数 |
+| [开发说明（Agent）](architecture.md) | 实现、数据契约、状态机、扩展与验证 |
 
-- [部署与操作](deployment.md)：工作站、MuJoCo、Jetson/SSH、文件回放、启动检查。
-- [架构与模型扩展](architecture.md)：原生注册接口、数据契约、扩展示例、命令迁移。
-- [模型、相机与加速设置](models-camera.md)：模型安装、TCN-GRU 独立安装、相机与漏检宽限。
-- [验证记录](validation.md)：软件与隔离回环结果，以及尚未完成的现场验收。
+| 运控 | TCN | TCN-GRU | teacher |
+| --- | --- | --- | --- |
+| M0 | 支持 | 支持 | 支持 |
+| C_full4 selected16000 | — | 支持 | 支持 |
 
-工作站和 MuJoCo 支持 M0/V8/C_full4，Jetson/SSH 保留原有 M0 链路。支持某个组合不表示其持续真机动作已通过验收。模型、缓存、输出均留在仓库的 `.local/` 或已有 `assets/` 路径；权重不提交 Git。
-
-所有命令在 RoboJuDo 根目录执行，推荐先设置 `export PYTHONPATH="$PWD"`。保留 `.venv` 控制环境与 `.venv-video` 视觉环境。
+AMO 用于站立与回退。V8、V7、TRAM、MLP 的部署接口已移除。

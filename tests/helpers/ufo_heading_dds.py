@@ -1,4 +1,4 @@
-"""V8/HG transport fixture: domain 121, loopback only, no physical dynamics.
+"""C_full4/HG transport fixture: domain 121, loopback only, no physical dynamics.
 
 This program is intentionally not a real-robot launcher. Both participants are
 forced onto lo with multicast disabled before any SDK channel is constructed.
@@ -38,9 +38,10 @@ def peer(inbox, outbox, hz, sensor_clock):
     from unitree_sdk2py.utils.crc import CRC
 
     from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
-    from robojudo.video.v8_assets import verify_v8
+    from robojudo.video.c_full4_assets import MODEL_DIR, verify_c_full4
 
-    contract, _ = verify_v8()
+    verify_c_full4()
+    contract = json.loads((MODEL_DIR / "models/contract.json").read_text())
     names = G1_29DoF().joint_names
     positions = np.asarray([contract["default_joint_angles"][name] for name in names], dtype=float)
     limits = np.asarray(G1_29DoF().position_limits)
@@ -129,7 +130,7 @@ def peer(inbox, outbox, hz, sensor_clock):
             publisher.Close()
 
 
-def run(output, hz=200, policy_path=None, latent_variant="tcn-gru", *, sensor_clock="tick", policy_version="v8"):
+def run(output, hz=200, policy_path=None, latent_variant="tcn-gru", *, sensor_clock="tick", policy_version="c-full4"):
     from robojudo.config.config_manager import ConfigManager
     from robojudo.environment.utils.g1_dds import G1DdsError
     from robojudo.pipeline import pipeline_registry
@@ -144,7 +145,7 @@ def run(output, hz=200, policy_path=None, latent_variant="tcn-gru", *, sensor_cl
     process.start()
     sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     pipeline = None
-    endpoint = ROOT / f".local/ufo_v8/dds-{os.getpid()}.sock"
+    endpoint = ROOT / f".local/dds-{os.getpid()}.sock"
     rows = []
     z = np.r_[16.0, np.zeros(255)].astype(np.float32)
     mask = dict(A=1 << 8, Y=1 << 11, B=1 << 9, X=1 << 10, R2=1 << 4)
@@ -373,12 +374,12 @@ def run(output, hz=200, policy_path=None, latent_variant="tcn-gru", *, sensor_cl
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
-    from robojudo.estimation.v8_sensor import NATIVE_RATES_HZ
+    from robojudo.estimation.ahrs_sensor import NATIVE_RATES_HZ
 
     parser.add_argument("--hz", type=int, choices=NATIVE_RATES_HZ, default=200)
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default="tick")
     parser.add_argument("--policy-path", help="Optional installed heading checkpoint")
-    parser.add_argument("--policy-version", choices=("v8", "c-full4"), default="v8")
+    parser.add_argument("--policy-version", choices=("c-full4",), default="c-full4")
     parser.add_argument("--latent-variant", choices=("tcn-gru",), default="tcn-gru")
     arguments = parser.parse_args()
     run(arguments.output, arguments.hz, arguments.policy_path, arguments.latent_variant,

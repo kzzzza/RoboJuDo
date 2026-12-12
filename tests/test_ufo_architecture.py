@@ -24,14 +24,14 @@ def test_wire_ids_survive_retirement(variant, number):
             decode_packet(old)
 
 
-def test_retired_public_interfaces_fail_and_v8_uses_native_composition():
+def test_retired_public_interfaces_fail_and_heading_uses_native_composition():
     from robojudo.pipeline import Pipeline, pipeline_registry
     from robojudo.pipeline.ufo_amo_pipeline import UfoAmoPipeline
-    from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline
+    from robojudo.pipeline.ufo_heading_pipeline import UfoHeadingPipeline
     from robojudo.policy import policy_registry
     assert Pipeline in UfoAmoPipeline.__bases__
-    assert UfoV8Pipeline.__bases__ == (UfoAmoPipeline,)
-    for registry, name in ((pipeline_registry, "UfoV7Pipeline"), (policy_registry, "UfoV7Policy")):
+    assert UfoHeadingPipeline.__bases__ == (UfoAmoPipeline,)
+    for registry, name in ((pipeline_registry, "UfoV7Pipeline"), (policy_registry, "UfoV7Policy"), (pipeline_registry, "UfoV8Pipeline"), (policy_registry, "UfoV8Policy")):
         with pytest.raises(NotImplementedError):
             registry.get(name)
     with pytest.raises(NotImplementedError):
@@ -48,9 +48,9 @@ def test_reference_capabilities_and_registry(variant):
     validate_reference(CONTROL_MODELS["m0"], variant)
     if variant == "tcn":
         with pytest.raises(ValueError, match="root_quaternion"):
-            validate_reference(CONTROL_MODELS["v8"], variant)
+            validate_reference(CONTROL_MODELS["c-full4"], variant)
     else:
-        validate_reference(CONTROL_MODELS["v8"], variant)
+        validate_reference(CONTROL_MODELS["c-full4"], variant)
 
 
 @pytest.mark.parametrize("script,arguments", [

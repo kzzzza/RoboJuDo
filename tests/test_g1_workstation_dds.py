@@ -107,7 +107,7 @@ class G1DdsTests(unittest.TestCase):
         self.assertEqual(len(env._publisher.commands), 1, "No background resend is allowed")
 
     def test_raw_stream_fault_blocks_policy_but_holds_new_valid_feedback(self):
-        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg().env
+        self.cfg = ConfigManager("g1_ufo_video_real_workstation_c_full4").get_cfg().env
         self.assertEqual(self.cfg.feedback_timeout_s, 0.3)
         self.assertEqual(ConfigManager("g1_ufo_video_real_workstation_c_full4").get_cfg().env.feedback_timeout_s, 0.3)
         self.cfg.unitree.net_if = "lo"
@@ -250,7 +250,7 @@ class G1DdsTests(unittest.TestCase):
         self.assertEqual(len(env._publisher.commands), before)
 
     def test_heading_feedback_accepts_299ms_but_blocks_target_and_hold_after_300ms(self):
-        self.cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg().env
+        self.cfg = ConfigManager("g1_ufo_video_real_workstation_c_full4").get_cfg().env
         self.assertEqual(self.cfg.feedback_timeout_s, 0.3)
         self.assertEqual(ConfigManager("g1_ufo_video_real_workstation_c_full4").get_cfg().env.feedback_timeout_s, 0.3)
         self.cfg.unitree.net_if = "lo"

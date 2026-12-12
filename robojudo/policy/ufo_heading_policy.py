@@ -33,7 +33,7 @@ class YawAlignment:
         if source["frame_id"] == self.sequence:
             return self.value
         if source["frame_id"] < self.sequence or source["sample_time"] <= self.sample_time:
-            raise ValueError("Out-of-order V8 yaw reference")
+            raise ValueError("Out-of-order Heading yaw reference")
         yaw = heading(source["root_quaternion"])
         self.value += float(np.arctan2(np.sin(yaw - self.previous), np.cos(yaw - self.previous)))
         self.previous = yaw
@@ -94,7 +94,7 @@ class UfoHeadingPolicy(Policy):
 
     def get_observation(self, env_data, ctrl_data):
         if self.sensor is None or self.alignment is None or not self.sensor["ready"]:
-            raise ValueError("V8 has no calibrated sensor/reference snapshot")
+            raise ValueError("Heading has no calibrated sensor/reference snapshot")
         source = ctrl_data["LatentCtrl"]
         self.command_yaw = self.alignment.update(source)
         s = self.sensor
@@ -124,7 +124,7 @@ class UfoHeadingPolicy(Policy):
             or not np.isfinite(observation).all()
             or not np.isclose(np.linalg.norm(z), 16, atol=1e-3)
         ):
-            raise ValueError("Invalid V8 local/z observation")
+            raise ValueError("Invalid Heading local/z observation")
         for key, _ in HISTORY:
             self.history[key].appendleft(values[key].copy())
         return observation, self.yaw_metrics()

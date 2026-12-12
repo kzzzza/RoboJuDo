@@ -1,0 +1,9 @@
+-r requirements-control.txt
+ultralytics==8.3.0
+timm==0.9.12
+einops==0.8.2
+av==13.0.0
+lap==0.5.13
+safetensors==0.8.0
+omegaconf==2.3.0
+yacs==0.1.8

@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from robojudo.video.v8_assets import actor_worker_cpu
+from robojudo.video.cpu_affinity import actor_worker_cpu
 
 
 @pytest.fixture
 def topology(monkeypatch):
     for role in ("CONTROL", "ESTIMATOR", "VISION"):
         monkeypatch.delenv(f"UFO_V7_{role}_CPU", raising=False)
-    monkeypatch.delenv("UFO_V8_ACTOR_CPU", raising=False)
+    monkeypatch.delenv("UFO_ACTOR_CPU", raising=False)
     original = Path.read_text
     entries = {}
 
@@ -49,14 +49,14 @@ def test_default_assignment_unchanged(topology):
 @pytest.mark.parametrize("cpu", [2, 3, 4, 5, 6, 7])
 def test_override_rejects_reserved_cores_and_smt_siblings(topology, monkeypatch, cpu):
     allowed = topology(p_cores())
-    monkeypatch.setenv("UFO_V8_ACTOR_CPU", str(cpu))
+    monkeypatch.setenv("UFO_ACTOR_CPU", str(cpu))
     with pytest.raises(ValueError, match="physical core"):
         actor_worker_cpu(allowed)
 
 
 def test_override_can_select_unused_sibling(topology, monkeypatch):
     allowed = topology(p_cores())
-    monkeypatch.setenv("UFO_V8_ACTOR_CPU", "9")
+    monkeypatch.setenv("UFO_ACTOR_CPU", "9")
     assert actor_worker_cpu(allowed) == 9
 
 
@@ -68,7 +68,7 @@ def test_auto_avoids_sibling_of_explicit_reserved_cpu(topology, monkeypatch):
 
 def test_override_outside_allowed_is_rejected(topology, monkeypatch):
     allowed = topology(p_cores())
-    monkeypatch.setenv("UFO_V8_ACTOR_CPU", "99")
+    monkeypatch.setenv("UFO_ACTOR_CPU", "99")
     with pytest.raises(ValueError, match="available"):
         actor_worker_cpu(allowed)
 
@@ -91,7 +91,7 @@ def test_identical_core_ids_on_different_packages_are_distinct(topology, monkeyp
     allowed = topology(rows)
     for role, cpu in (("CONTROL", 2), ("ESTIMATOR", 4), ("VISION", 6)):
         monkeypatch.setenv(f"UFO_V7_{role}_CPU", str(cpu))
-    monkeypatch.setenv("UFO_V8_ACTOR_CPU", "0")
+    monkeypatch.setenv("UFO_ACTOR_CPU", "0")
     assert actor_worker_cpu(allowed) == 0
 
 
@@ -119,7 +119,7 @@ def test_auto_defaults_match_shared_pin_selection_on_multiple_packages(topology)
 def test_unknown_topology_falls_back_without_override(topology, monkeypatch):
     topology([])
     assert actor_worker_cpu({0}) is None
-    monkeypatch.setenv("UFO_V8_ACTOR_CPU", "0")
+    monkeypatch.setenv("UFO_ACTOR_CPU", "0")
     with pytest.raises(ValueError, match="topology"):
         actor_worker_cpu({0})
 

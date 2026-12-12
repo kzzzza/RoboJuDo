@@ -1,4 +1,4 @@
-"""Real TCN-GRU -> atomic local transport -> V8 inference, without camera/DDS."""
+"""Real TCN-GRU -> atomic local transport -> Heading inference, without camera/DDS."""
 
 import os
 import socket
@@ -14,17 +14,18 @@ from scipy.spatial.transform import Rotation
 from robojudo.config.config_manager import ConfigManager
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
 from robojudo.controller.latent_ctrl import LatentCtrl
-from robojudo.policy.ufo_v8_policy import UfoV8Policy, heading
+from robojudo.policy.ufo_c_full4_policy import UfoCFull4Policy
+from robojudo.policy.ufo_heading_policy import heading
 from robojudo.video.latent_packet import ROOT_PACKET_BYTES, decode_packet, encode_packet
 from robojudo.video.model_assets import TCN_GRU_DIR, load_root_head
-from robojudo.video.v8_assets import V8_DIR
+from robojudo.video.c_full4_assets import MODEL_DIR, DEFAULT_POLICY
 
 torch.set_num_threads(1)
-V8_ASSETS = pytest.mark.skipif(not (V8_DIR / "models/C64.pt").exists(), reason="Install verified V8 assets")
+Heading_ASSETS = pytest.mark.skipif(not DEFAULT_POLICY.exists(), reason="Install verified Heading assets")
 ROOT_ASSETS = pytest.mark.skipif(not (TCN_GRU_DIR / "best.pt").exists(), reason="Install verified TCN-GRU assets")
 
 
-def policy_config(worker=None, version="v8"):
+def policy_config(worker=None, version="c-full4"):
     from robojudo.deploy.models import CONTROL_MODELS
     cfg = ConfigManager("g1_ufo_video_camera" + CONTROL_MODELS[version].config_suffix).get_cfg().policy.model_copy(deep=True)
     cfg.actor_worker_cpu = worker
@@ -44,14 +45,14 @@ def measured_sensor(policy, phase=0.0):
 @pytest.fixture
 def short_socket_path():
     # AF_UNIX has a 108-byte address limit, unlike pytest's descriptive paths.
-    with tempfile.TemporaryDirectory(prefix="sock-", dir=V8_DIR) as directory:
-        yield str(Path(directory) / "v8.sock")
+    with tempfile.TemporaryDirectory(prefix="sock-", dir="/tmp") as directory:
+        yield str(Path(directory) / "heading.sock")
 
 
-@V8_ASSETS
+@Heading_ASSETS
 @ROOT_ASSETS
-@pytest.mark.parametrize("version", ["v8", "c-full4"])
-def test_real_root_head_chunks_reach_v8_as_atomic_same_frame_z_and_yaw(short_socket_path, version):
+@pytest.mark.parametrize("version", ["c-full4"])
+def test_real_root_head_chunks_reach_heading_as_atomic_same_frame_z_and_yaw(short_socket_path, version):
     """Consume only new logical u and carry RootHead state across chunks."""
     head = load_root_head("cpu")
     from robojudo.policy import policy_registry
@@ -164,12 +165,12 @@ def test_real_root_head_chunks_reach_v8_as_atomic_same_frame_z_and_yaw(short_soc
     assert not Path(path).exists()
 
 
-@V8_ASSETS
+@Heading_ASSETS
 def test_two_thread_actor_on_available_cpu8_matches_single_thread_numerically():
     if not hasattr(os, "sched_getaffinity") or 8 not in os.sched_getaffinity(0):
-        pytest.skip("CPU 8 is not available for the V8 Actor worker")
-    single = UfoV8Policy(policy_config())
-    parallel = UfoV8Policy(policy_config(worker=8))
+        pytest.skip("CPU 8 is not available for the Heading Actor worker")
+    single = UfoCFull4Policy(policy_config())
+    parallel = UfoCFull4Policy(policy_config(worker=8))
     assert single.actor_threads == 1 and parallel.actor_threads == 2
     assert parallel.actor.get_session_options().intra_op_num_threads == 2
     assert parallel.actor.get_session_options().get_session_config_entry("session.intra_op_thread_affinities") == "9"
@@ -192,8 +193,8 @@ def test_two_thread_actor_on_available_cpu8_matches_single_thread_numerically():
                 np.testing.assert_array_equal(current, observation)
         single_offsets = single.get_action(observation)
         parallel_offsets = parallel.get_action(observation)
-        np.testing.assert_allclose(parallel.last_base, single.last_base, atol=2e-6, rtol=2e-5)
-        np.testing.assert_allclose(parallel.last_residual, single.last_residual, atol=1e-7, rtol=1e-6)
+        np.testing.assert_allclose(parallel.last_raw_action, single.last_raw_action, atol=2e-6, rtol=2e-5)
+        np.testing.assert_allclose(parallel.last_corrected_z, single.last_corrected_z, atol=1e-7, rtol=1e-6)
         np.testing.assert_allclose(parallel_offsets, single_offsets, atol=2e-6, rtol=2e-5)
         # Both histories receive the same successfully executed guarded target.
         target = single.default_pos + single_offsets * 0.4

@@ -1,0 +1,18 @@
+# Python 3.11; install torch separately as shown in environment.md.
+numpy==1.26.4
+scipy==1.16.3
+onnxruntime==1.23.2
+joblib==1.5.3
+PyYAML==6.0.3
+easydict==1.13
+python-box==7.3.2
+tqdm==4.67.1
+pygame==2.6.1
+pyzmq==27.1.0
+pynput==1.8.1
+pydantic==2.12.5
+mujoco==3.4.0
+msgpack==1.1.2
+msgpack-numpy==0.4.8
+colorlog==6.10.1
+opencv-python==4.11.0.86

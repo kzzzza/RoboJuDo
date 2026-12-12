@@ -1,4 +1,4 @@
-"""V8 arming and calibration integration with actual models, no robot transport."""
+"""Heading arming and calibration integration with actual models, no robot transport."""
 
 import threading
 import time
@@ -11,10 +11,10 @@ from ufo_controls import RootControls
 
 import robojudo.environment
 import robojudo.pipeline.ufo_amo_pipeline as base
-import robojudo.pipeline.ufo_v8_pipeline as module
+import robojudo.pipeline.ufo_heading_pipeline as module
 from robojudo.config.config_manager import ConfigManager
 from robojudo.estimation.sensor_stream import EstimatorFault
-from robojudo.video.v8_assets import V8_DIR
+from robojudo.video.c_full4_assets import DEFAULT_POLICY
 
 
 class Sensors:
@@ -27,7 +27,7 @@ class Sensors:
     def latest(self, require_fresh=False):
         if self.failed:
             raise EstimatorFault("AHRS failure")
-        q = np.asarray(ConfigManager("g1_ufo_video_camera_v8").get_cfg().policy.action_dof.default_pos)
+        q = np.asarray(ConfigManager("g1_ufo_video_camera_c_full4").get_cfg().policy.action_dof.default_pos)
         return dict(
             epoch=self.epoch - 1 if self.stale_epoch else self.epoch,
             ready=self.ready,
@@ -56,10 +56,10 @@ class Env(FakeEnv):
         self._reader = SimpleNamespace(_condition=threading.Condition(), sensor_callback=None, sensor_stream_fault=None)
 
 
-@pytest.fixture(params=["v8", "c-full4"])
+@pytest.fixture(params=["c-full4"])
 def pipeline(monkeypatch, request):
-    if not (V8_DIR / "models/C64.pt").exists():
-        pytest.skip("Install V8 package")
+    if not DEFAULT_POLICY.exists():
+        pytest.skip("Install C_full4 package")
     from robojudo.deploy.models import CONTROL_MODELS
     from robojudo.pipeline import pipeline_registry
     model = CONTROL_MODELS[request.param]

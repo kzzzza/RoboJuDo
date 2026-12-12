@@ -1,4 +1,4 @@
-"""Lossless 200Hz pelvis AHRS in an isolated CPU process for V8.
+"""Lossless 200Hz pelvis AHRS in an isolated CPU process for Heading.
 
 The process owns no DDS channels or command publisher. Native 200/500/1000Hz samples
 are checked/resampled by the shared stream contract before this engine runs.
@@ -18,7 +18,7 @@ from robojudo.environment.utils.g1_dds import DDS_SOURCE_CLOCK
 
 from robojudo.video.cpu_affinity import pin_cpu
 from .sensor_stream import EstimatorFault, SensorResampler, SensorSample
-from robojudo.estimation.v8_math import ahrs, matrix, stationary_initialization
+from robojudo.estimation.ahrs_math import ahrs, matrix, stationary_initialization
 
 SAMPLE_DT = 0.005
 NATIVE_RATES_HZ = (200, 500, 1000)
@@ -78,7 +78,7 @@ class SensorEngine:
             or not np.isfinite(values).all()
             or not np.isfinite([sample.timestamp, sample.received_at]).all()
         ):
-            raise EstimatorFault("Invalid V8 sensor sample")
+            raise EstimatorFault("Invalid Heading sensor sample")
         if self.previous_time is not None and abs(sample.timestamp - self.previous_time - SAMPLE_DT) > 1e-5:
             raise EstimatorFault("Missing/out-of-order 200Hz AHRS sample")
         self.previous_time = sample.timestamp
@@ -163,7 +163,7 @@ class SensorEngine:
             upright=upright,
         )
         if not all(np.isfinite(result[key]).all() for key in ("quaternion", "R", "q", "dq", "omega", "force", "bias")):
-            raise EstimatorFault("Nonfinite V8 AHRS estimate")
+            raise EstimatorFault("Nonfinite Heading AHRS estimate")
         return result
 
 
@@ -239,7 +239,7 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
                     continue
                 if time.monotonic() - current.received_at > max_age_s:
                     raise EstimatorFault(
-                        f"V8 sensor processing backlog exceeded {1000 * max_age_s:g}ms "
+                        f"Heading sensor processing backlog exceeded {1000 * max_age_s:g}ms "
                         f"(samples={samples}, max_compute={maximum:.6f}s)"
                     )
                 began = time.monotonic()
@@ -303,12 +303,12 @@ class EstimatorProcess:
                 sensor_clock,
             ),
             daemon=True,
-            name="V8AHRS",
+            name="HeadingAHRS",
         )
         try:
             self.process.start()
             if not self.started.wait(20):
-                raise EstimatorFault("V8 AHRS startup timeout")
+                raise EstimatorFault("Heading AHRS startup timeout")
             self.check()
         except BaseException:
             self.close()
@@ -316,13 +316,13 @@ class EstimatorProcess:
 
     def check(self):
         if self._closed:
-            raise EstimatorFault("V8 AHRS is closed")
+            raise EstimatorFault("Heading AHRS is closed")
         if self.fault.is_set() or not self.process.is_alive():
             if self._error is None:
                 try:
                     self._error = self.errors.get(timeout=0.001)
                 except queue.Empty:
-                    self._error = "V8 AHRS worker exited"
+                    self._error = "Heading AHRS worker exited"
             raise EstimatorFault(self._error)
 
     def submit(self, sample):
@@ -331,7 +331,7 @@ class EstimatorProcess:
             self.raw.put_nowait(sample)
         except queue.Full as exc:
             self.fault.set()
-            self._error = f"V8 raw sensor buffer overflow (capacity={RAW_SENSOR_BUFFER_CAPACITY})"
+            self._error = f"Heading raw sensor buffer overflow (capacity={RAW_SENSOR_BUFFER_CAPACITY})"
             raise EstimatorFault(self._error) from exc
 
     def calibrate(self):
@@ -341,7 +341,7 @@ class EstimatorProcess:
             self.commands.put_nowait((self.epoch, time.monotonic()))
         except queue.Full as exc:
             self.fault.set()
-            self._error = "V8 calibration command buffer overflow"
+            self._error = "Heading calibration command buffer overflow"
             raise EstimatorFault(self._error) from exc
         return self.epoch
 
@@ -352,7 +352,7 @@ class EstimatorProcess:
         result = dict(zip(HEADER, values[: len(HEADER)], strict=True))
         if not result["samples"]:
             if require_fresh:
-                raise EstimatorFault("No V8 sensor estimate")
+                raise EstimatorFault("No Heading sensor estimate")
             return None
         for key in ("epoch", "count", "samples", "overruns"):
             result[key] = int(result[key])
@@ -364,7 +364,7 @@ class EstimatorProcess:
             offset += size
         result["age_s"] = clock() - result["received_at"]
         if require_fresh and not 0 <= result["age_s"] <= self.max_age_s:
-            raise EstimatorFault(f"V8 AHRS estimate stale: {result['age_s']:.4f}s")
+            raise EstimatorFault(f"Heading AHRS estimate stale: {result['age_s']:.4f}s")
         return result
 
     def close(self):

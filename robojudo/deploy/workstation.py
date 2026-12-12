@@ -21,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--net-if", required=True, help="Workstation Ethernet/Wi-Fi interface, not Jetson's eth0")
     parser.add_argument("--policy-version", choices=tuple(CONTROL_MODELS), default="m0")
-    parser.add_argument("--policy-path", help="Heading checkpoint: V8 defaults to C64; C_full4 defaults to selected16000")
+    parser.add_argument("--policy-path", help="C_full4 selected16000 checkpoint")
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default="tick",
                         help="Heading policies: use DDS source time for the verified 25 samples per 24 ms G1 stream")
     parser.add_argument("--with-amo", action="store_true", help="A: pose, Y: AMO walking/balance, B: UFO")

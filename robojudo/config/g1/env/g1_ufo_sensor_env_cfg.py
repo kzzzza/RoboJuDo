@@ -9,7 +9,7 @@ class G1SensorMujocoEnvCfg(G1UfoM0MujocoEnvCfg):
     sim_decimation: int = 20
 
 
-class G1V8WorkstationEnvCfg(G1UfoWorkstationEnvCfg):
+class G1SensorWorkstationEnvCfg(G1UfoWorkstationEnvCfg):
     raw_sensor_stream: bool = True
     sensor_clock: str = "tick"
     feedback_timeout_s: float = Field(default=.3, gt=0, allow_inf_nan=False)

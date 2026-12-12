@@ -8,7 +8,7 @@ import torch
 
 from robojudo.controller.latent_ctrl import LatentCtrl
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline
+from robojudo.pipeline.ufo_heading_pipeline import UfoHeadingPipeline
 from robojudo.policy.ufo_heading_policy import YawAlignment
 from robojudo.video.latent_packet import decode_packet, encode_packet
 from robojudo.video.vision_fast import FastVisionWorker
@@ -137,13 +137,13 @@ def test_hold_crosses_age_limit_but_tenth_loss_and_transport_stall_still_invalid
             assert alignment.update(source) == 0.
             pipeline = SimpleNamespace(_clock=lambda: now[0], cfg=SimpleNamespace(visual_timeout_s=.2),
                                        real_state='TRACKING', policy=SimpleNamespace(policy=SimpleNamespace(alignment=alignment)))
-            assert UfoV8Pipeline._valid_source(pipeline, source)
+            assert UfoHeadingPipeline._valid_source(pipeline, source)
         if sample.index == 12:
             assert source['held'] and source['age'] > .3
             now[0] += .201  # No new camera decision: ordinary timeout still applies.
             assert not c.get_data()['valid']
             if variant == 'tcn-gru':
-                assert not UfoV8Pipeline._valid_source(pipeline, source)
+                assert not UfoHeadingPipeline._valid_source(pipeline, source)
 
 
 @pytest.mark.parametrize('flags', [dict(eof=True), dict(person_lost=True)])

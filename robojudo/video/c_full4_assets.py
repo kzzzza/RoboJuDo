@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 
 from .model_assets import ROOT, digest
-from .v8_assets import ACTOR_SHA, BACKWARD_SHA, CONTRACT_SHA
+ACTOR_SHA = "2f9b19917f6d432b1ab62ec8eacd88704eda23b898ce7a8d7ef7968a3b4f9d74"
+BACKWARD_SHA = "4e79c623773cd9da38a3b8c91bd9799fe8dc5804ece51682f223b33bcbbaaa19"
+CONTRACT_SHA = "c5be113ffe393dd412295738c6e2c119c1add6a076843ee1c60eb95dc24a99e4"
+
 
 MODEL_DIR = ROOT / ".local/ufo_c_full4"
 DEFAULT_POLICY = MODEL_DIR / "best.pt"

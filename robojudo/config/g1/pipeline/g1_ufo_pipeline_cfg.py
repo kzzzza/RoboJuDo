@@ -14,11 +14,7 @@ class G1UfoAmoPipelineCfg(RlPipelineCfg):
     stick_deadzone: float = Field(default=.1, gt=0, lt=1)
 
 
-class G1UfoV8PipelineCfg(G1UfoAmoPipelineCfg):
+class G1UfoCFull4PipelineCfg(G1UfoAmoPipelineCfg):
     estimate_timeout_s: float = Field(default=.15, gt=0, allow_inf_nan=False)
     visual_timeout_s: float = .2
     calibration_timeout_s: float = 10.
-
-
-class G1UfoCFull4PipelineCfg(G1UfoV8PipelineCfg):
-    pass

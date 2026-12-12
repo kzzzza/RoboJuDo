@@ -1,4 +1,4 @@
-"""Paced headless V8/AMO physics, using offline reference z and yaw (no camera)."""
+"""Paced headless C_full4/AMO physics, using offline reference z and yaw (no camera)."""
 
 import argparse
 import json
@@ -16,24 +16,25 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import robojudo.pipeline.ufo_amo_pipeline as base  # noqa: E402
 from robojudo.config.config_manager import ConfigManager  # noqa: E402
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline  # noqa: E402,F401
-from robojudo.video.v8_assets import V8_DIR, verify_v8  # noqa: E402
+from robojudo.pipeline.ufo_heading_pipeline import UfoHeadingPipeline  # noqa: E402,F401
 
 
 def reference_z():
-    """Reviewed package reference FK/B only; never simulator truth fed to Actor."""
-    verify_v8()
-    sys.path.insert(0, str(V8_DIR))
-    from runtime import ReferenceFK, prepare_reference
+    """Static reference through the retained teacher StateAdapter/B, not simulator feedback."""
+    from robojudo.video.vision_worker import _load_bundle
+    bundle = _load_bundle(ROOT / ".local/rgb_bfm/original_pipeline")
+    bundle.verify()
+    from lib.util.ufo_bfm import BackwardEncoder, source_adapter
+    adapter = source_adapter()
+    angles = adapter.contract["default_joint_angles"]
+    dof = np.array([angles[n] for n in adapter.model_joint_names], dtype=np.float32)
+    raw = dict(fps=np.array([30]), root_trans=np.tile([0., 0., .79], (50, 1)),
+               root_rot_quat=np.tile([1., 0., 0., 0.], (50, 1)), dof=np.tile(dof, (50, 1)))
+    state, privileged = adapter.observations(raw, np.arange(50) / 30.)
+    return BackwardEncoder().encode(state[-1:], privileged[-1:])[0].copy()
 
-    contract = json.loads((V8_DIR / "models/contract.json").read_text())
-    q = np.array([contract["default_joint_angles"][n] for n in contract["joint_names"]])
-    pose = np.r_[0.0, 0.0, 0.79, 0.0, 0.0, 0.0, 1.0, q]
-    z, _ = prepare_reference(ReferenceFK(), np.tile(pose, (12, 1)))
-    return z[0].copy()
 
-
-def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", manual_yaw=False,
+def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="c-full4", manual_yaw=False,
         teacher_reference=None, reference_latency=0.0, reference_interval=1/30):
     torch.set_num_threads(1)
     reference = None
@@ -193,7 +194,7 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=1.0)
     parser.add_argument("--turn", action="store_true")
     parser.add_argument("--manual-yaw", action="store_true", help="Exercise 5-degree stick trim in simulation")
-    parser.add_argument("--policy-version", choices=("m0", "v8", "c-full4"), default="v8")
+    parser.add_argument("--policy-version", choices=("m0", "c-full4"), default="c-full4")
     parser.add_argument("--teacher-reference", help="Saved teacher z/root NPZ; simulation only")
     parser.add_argument("--reference-latency", type=float, default=0.0)
     parser.add_argument("--reference-interval", type=float, default=1/30)

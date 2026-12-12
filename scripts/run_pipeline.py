@@ -35,7 +35,7 @@ def parse_args():
     parser.add_argument("--metrics-json", help="Write video experiment metrics to this JSON path")
     parser.add_argument("--net-if", help="Explicit workstation/robot DDS network interface")
     parser.add_argument(
-        "--policy-path", help="Heading .pt checkpoint (V8 or C_full4); preserve the configured default when omitted"
+        "--policy-path", help="Heading .pt checkpoint (C_full4); preserve the configured default when omitted"
     )
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default=None,
                         help="Raw sensor clock for heading-policy real environments")

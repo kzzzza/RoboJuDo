@@ -26,7 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=VARIANTS, default=None)
     parser.add_argument("--policy-version", choices=tuple(CONTROL_MODELS), default="m0")
-    parser.add_argument("--policy-path", help="Heading checkpoint: V8 defaults to C64; C_full4 defaults to selected16000")
+    parser.add_argument("--policy-path", help="C_full4 selected16000 checkpoint")
     parser.add_argument("--with-amo", action="store_true", help="Sim keys A/Y/B, space=R2; arrows=walk, J/L=turn")
     parser.add_argument("--camera", type=int, default=0, help="Azure Kinect device index")
     parser.add_argument("--camera-backend", choices=("k4a", "opencv"), default="k4a")
@@ -125,7 +125,7 @@ def main():
                       + "; Y/X: AMO; Space: stop", flush=True)
             else:
                 print("Control: M0 only; press R to enable video tracking. "
-                      "Use --policy-version v8 for A -> Y -> B.", flush=True)
+                      "Use --with-amo for A -> Y -> B.", flush=True)
             print(f"Logs: {output}", flush=True)
             while True:
                 if recording is not None:
