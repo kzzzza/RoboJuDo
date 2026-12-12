@@ -16,11 +16,8 @@ class UfoCFull4Pipeline(UfoV8Pipeline):
         self._send_estimated(target, mode, ctrl, blend)
         if mode == "UFO":
             policy = self.policy.policy
-            error = policy.command_yaw - policy.estimated_yaw
             self.video_metrics[-1].update(
-                command_yaw_rad=policy.command_yaw,
-                estimated_yaw_rad=policy.estimated_yaw,
-                yaw_error_rad=float(np.arctan2(np.sin(error), np.cos(error))),
+                **policy.yaw_metrics(),
                 correction_space="z",
                 z_correction_l2=policy.z_correction_l2,
                 corrected_z_norm=float(np.linalg.norm(policy.last_corrected_z)),

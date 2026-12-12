@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import robojudo.pipeline.ufo_amo_pipeline as base  # noqa: E402
 from robojudo.config.config_manager import ConfigManager  # noqa: E402
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline  # noqa: E402
+from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline  # noqa: E402,F401
 from robojudo.video.v8_assets import V8_DIR, verify_v8  # noqa: E402
 
 
@@ -33,7 +33,7 @@ def reference_z():
     return z[0].copy()
 
 
-def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8"):
+def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", manual_yaw=False):
     torch.set_num_threads(1)
     z = reference_z()
     from robojudo.deploy.models import CONTROL_MODELS
@@ -45,6 +45,7 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8"):
 
     class Controls:
         buttons = {}
+        axes = dict.fromkeys(base.AXES, 0.0)
         valid = True
         phase = None
         session = 1
@@ -55,7 +56,7 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8"):
             frame = int(now * 30)
             yaw = 0.0 if not turn or self.phase is None else 0.15 * np.sin((frame / 30 - self.phase) * 0.7)
             return Box(
-                UnitreeCtrl=dict(buttons=self.buttons, axes=dict.fromkeys(base.AXES, 0.0), button_event=[]),
+                UnitreeCtrl=dict(buttons=self.buttons, axes=self.axes, button_event=[]),
                 LatentCtrl=dict(
                     valid=self.valid,
                     person_lost=not self.valid,
@@ -112,6 +113,21 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8"):
             cycle()
         cycle({"B": True})
         wait("TRACKING")
+        if manual_yaw:
+            cycle()  # Center the stick after TRACKING entry.
+            controls.axes["RightX"] = 1.0
+            for _ in range(5):
+                cycle()
+            assert pipeline.real_state == "TRACKING"
+            assert np.isclose(pipeline.policy.policy.fix_yaw, np.deg2rad(5))
+            assert np.isclose(pipeline.video_metrics[-1]["fix_yaw_rad"], np.deg2rad(5))
+            controls.axes["RightX"] = 0.0
+            cycle()
+            controls.axes["RightX"] = -1.0
+            cycle()
+            assert pipeline.real_state == "TRACKING"
+            assert np.isclose(pipeline.policy.policy.fix_yaw, 0.)
+            controls.axes["RightX"] = 0.0
         controls.phase = time.monotonic()
         for _ in range(round(seconds / 0.02)):
             cycle()
@@ -131,6 +147,7 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8"):
             camera_used=False,
             reference="offline-static-B-and-heading",
             tracking_seconds=seconds,
+            manual_yaw_test=manual_yaw,
             turn=turn,
             min_height_m=min(heights),
             control_compute_p99_s=float(np.percentile(durations, 99)),
@@ -160,6 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("--policy-path")
     parser.add_argument("--seconds", type=float, default=1.0)
     parser.add_argument("--turn", action="store_true")
+    parser.add_argument("--manual-yaw", action="store_true", help="Exercise 5-degree stick trim in simulation")
     parser.add_argument("--policy-version", choices=("v8", "c-full4"), default="v8")
     args = parser.parse_args()
-    run(args.output, args.policy_path, args.seconds, args.turn, args.policy_version)
+    run(args.output, args.policy_path, args.seconds, args.turn, args.policy_version, args.manual_yaw)

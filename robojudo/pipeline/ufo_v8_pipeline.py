@@ -11,6 +11,7 @@ import numpy as np
 from robojudo.video.latent_packet import reference_time
 
 from robojudo.pipeline import pipeline_registry
+from robojudo.pipeline.ufo_yaw_trim import ManualYawTrimInput
 from robojudo.pipeline.ufo_amo_pipeline import AXES, UfoAmoPipeline
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.estimation.sensor_stream import DeviceTickClock, SensorSample
@@ -28,6 +29,8 @@ class UfoV8Pipeline(UfoAmoPipeline):
 
     def __init__(self, cfg, *, clock=None):
         self._calibration_visual_session = None
+        self._yaw_trim_input = ManualYawTrimInput()
+        self._yaw_trim_steps = 0
         if cfg.policy.actor_worker_cpu is None:
             cfg.policy.actor_worker_cpu = actor_worker_cpu(
                 os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else None
@@ -42,7 +45,26 @@ class UfoV8Pipeline(UfoAmoPipeline):
         )
 
     def prepare(self, **kwargs):
+        logger.info("Manual yaw trim in TRACKING: [ / ] = -/+5 deg; real RightX left/right = -/+5 deg, recenter to repeat")
         logger.warning("%s disarmed: A=3s pose, Y=AMO, B=1s stationary AHRS calibration then tracking, R2=stop", self.version_label)
+
+    def _controls(self, ctrl):
+        buttons, axes = super()._controls(ctrl)
+        self._yaw_trim_steps = self._yaw_trim_input.poll(
+            ctrl,
+            active=self.real_state == "TRACKING" and not self._fault_stop
+            and not any(buttons[key] for key in ("R2", "Y", "X")),
+            remote=self._real_mode or "UnitreeCtrl" in ctrl,
+        )
+        return buttons, axes
+
+    def _viewer_status(self):
+        super()._viewer_status()
+        viewer = getattr(self.env, "viewer", None)
+        if viewer is not None:
+            state, hint = viewer.control_status
+            fix_deg = np.rad2deg(self.policy.policy.fix_yaw)
+            viewer.control_status = (state, f"{hint} | fix_yaw={fix_deg:+.0f} deg; [ / ]: -/+5 deg in TRACKING")
 
     def _valid_source(self, source):
         if not UfoAmoPipeline._valid_source(self, source):
@@ -67,6 +89,17 @@ class UfoV8Pipeline(UfoAmoPipeline):
         if self.real_state == "AMO" and edge("B") and not (edge("Y") or edge("X")):
             if self._valid_source(ctrl["LatentCtrl"]):
                 self._calibration_visual_session = ctrl["LatentCtrl"].get("session_id")
+        if self._yaw_trim_steps:
+            policy = self.policy.policy
+            policy.adjust_yaw_fix(self._yaw_trim_steps * ManualYawTrimInput.STEP_RAD)
+            self.events.append(dict(at=self._clock(), step=self.timestep,
+                                    previous=self.real_state, state=self.real_state,
+                                    reason="manual yaw compensation", event="manual_yaw_fix",
+                                    steps=self._yaw_trim_steps, fix_yaw_rad=policy.fix_yaw))
+            logger.info("%s manual fix_yaw=%+.1f deg (error=command-estimated-fix)",
+                        self.version_label, np.rad2deg(policy.fix_yaw))
+            self._yaw_trim_steps = 0
+            self._viewer_status()
         self._advance_calibrated(data, ctrl, buttons, axes)
 
     def _send(self, target, mode, ctrl=None, blend=False):
@@ -74,14 +107,7 @@ class UfoV8Pipeline(UfoAmoPipeline):
         if mode == "UFO":
             policy = self.policy.policy
             self.video_metrics[-1].update(
-                command_yaw_rad=policy.command_yaw,
-                estimated_yaw_rad=policy.estimated_yaw,
-                yaw_error_rad=float(
-                    np.arctan2(
-                        np.sin(policy.command_yaw - policy.estimated_yaw),
-                        np.cos(policy.command_yaw - policy.estimated_yaw),
-                    )
-                ),
+                **policy.yaw_metrics(),
                 residual_max=float(np.max(np.abs(policy.last_residual))),
                 policy_sha256=policy.policy_sha256,
             )
@@ -94,8 +120,7 @@ class UfoV8Pipeline(UfoAmoPipeline):
             policy_path=str(policy.policy_path),
             policy_sha256=policy.policy_sha256,
             selected_step=policy.selected_step,
-            command_yaw_rad=policy.command_yaw,
-            estimated_yaw_rad=policy.estimated_yaw,
+            **policy.yaw_metrics(),
             calibration_samples=200,
             actor_threads=policy.actor_threads,
             actor_worker_cpu=policy.actor_worker_cpu,

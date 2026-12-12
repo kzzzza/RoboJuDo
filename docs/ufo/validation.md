@@ -1,5 +1,31 @@
 # 验证记录
 
+## 手动 yaw 补偿 worktree（2026-12-12）
+
+基于 `5dc1103`，分支 `feature/ufo-manual-yaw-compensation`。V8/C_full4 采用
+`error = command_yaw - estimated_yaw - fix_yaw`，补偿为零时保持原模型数值结果。
+键盘 `[` / `]` 和真机 RightX 摇杆在 TRACKING 下每次调整 5°；摇杆回中再触发，
+退出/停止优先，重新标定归零。操作与符号说明见 [部署操作](deployment.md)。
+
+回归命令（离线模型和模拟反馈，不连接机器人）：
+
+```bash
+PYTHONPATH=. OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  .venv/bin/python -m pytest -q tests/test_ufo_yaw_trim.py \
+  tests/test_ufo_v8_policy.py tests/test_ufo_c_full4.py tests/test_ufo_v8_state.py \
+  tests/test_ufo_amo.py tests/test_ufo_v8_sensor.py
+```
+
+**149 项通过**，包括真实模型输入接线、补偿前后误差、零补偿数值等价、键盘点按/保持、
+摇杆回中和死区、重新标定、Y/X/R2 优先级、界面值与日志字段，以及既有 AHRS/AMO 回归。
+
+另外分别运行 `tests/helpers/ufo_v8_sim.py --policy-version v8 --manual-yaw` 和
+`--policy-version c-full4 --manual-yaw`（需提供报告路径位置参数），两次 MuJoCo 实测通过。
+覆盖实际 AHRS、A→Y→B、TRACKING 中 +5° 后保持再回 0°、Y 回退、R2 停止和重新 A/Y。
+报告保存在验证时的 worktree `/home/kz/.codex/worktrees/ufo-manual-yaw/RoboJuDo/.local/yaw_trim_validation/`，
+文件为 `v8.json`、`c_full4.json`，对应 `.log` 同目录；这些本地记录不随 Git 合并迁移。
+参考来自离线 B 模型；没有使用摄像头、没有连接真机器人，也不代表手柄或实机现场验收。
+
 ## 仅保留 TCN 系列与十帧漏检宽限（2026-12-11）
 
 按用户要求删除 TRAM 专属实现、在线/免手工标定、2 秒缓冲入口、安装/诊断脚本和测试，共 25 个文件；清单在 `.local/tcn_cleanup/deleted-source-files.txt`。共享模型资产及历史实验数据保留。命令行只接受 TCN/TCN-GRU，协议编号 4 退休且不复用。下文 TRAM 章节只记录移除前的实验，不是当前功能说明。

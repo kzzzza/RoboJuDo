@@ -51,6 +51,7 @@ class UfoHeadingPolicy(Policy):
         self.alignment = None
         self.command_yaw = 0.0
         self.estimated_yaw = 0.0
+        self.fix_yaw = 0.0
         self.last_base = self.last_residual = self.last_combined = None
 
     def set_tracking_enabled(self, enabled):
@@ -64,9 +65,27 @@ class UfoHeadingPolicy(Policy):
 
     def anchor(self, estimate, source):
         self.alignment = YawAlignment(source)
+        self.fix_yaw = 0.0  # A new AHRS/reference calibration invalidates the old trim.
         # AHRS was initialized by the new calibration epoch; do not reset it here.
         # History has no unexecuted Actor predictions from AMO/calibration phases.
         self.history = {k: deque((np.zeros(n, np.float32) for _ in range(4)), maxlen=4) for k, n in HISTORY}
+
+    def adjust_yaw_fix(self, delta):
+        value = self.fix_yaw + float(delta)
+        if not np.isfinite(value):
+            raise ValueError("Nonfinite manual yaw compensation")
+        self.fix_yaw = value
+
+    def yaw_metrics(self):
+        raw = self.command_yaw - self.estimated_yaw
+        corrected = raw - self.fix_yaw
+        return dict(
+            command_yaw_rad=self.command_yaw,
+            estimated_yaw_rad=self.estimated_yaw,
+            fix_yaw_rad=self.fix_yaw,
+            raw_yaw_error_rad=float(np.arctan2(np.sin(raw), np.cos(raw))),
+            yaw_error_rad=float(np.arctan2(np.sin(corrected), np.cos(corrected))),
+        )
 
     def record_applied(self, target):
         self.last_action = np.clip((np.asarray(target) - self.default_pos) / self.target_scale, -5, 5).astype(
@@ -108,4 +127,4 @@ class UfoHeadingPolicy(Policy):
             raise ValueError("Invalid V8 local/z observation")
         for key, _ in HISTORY:
             self.history[key].appendleft(values[key].copy())
-        return observation, dict(command_yaw_rad=self.command_yaw, estimated_yaw_rad=self.estimated_yaw)
+        return observation, self.yaw_metrics()
