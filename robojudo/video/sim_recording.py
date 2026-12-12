@@ -40,7 +40,7 @@ def _json(path, value):
 
 def create_directory(model, variant, root=None, now=None):
     model_name = {"m0": "m0", "v8": "v8", "c-full4": "c_full"}[model]
-    if variant not in {"tcn", "tcn-gru"}:
+    if variant not in {"tcn", "tcn-gru", "teacher"}:
         raise ValueError("Unknown recording vision model")
     folder = Path(root or ROOT / "output/record") / f"{model_name}_{variant.replace('-', '_')}"
     folder.mkdir(parents=True, exist_ok=True)

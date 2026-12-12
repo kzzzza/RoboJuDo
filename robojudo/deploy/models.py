@@ -1,6 +1,7 @@
 """Control selection metadata; policy implementations use the native registry."""
 from dataclasses import dataclass
 from importlib import import_module
+import logging
 from robojudo.video.backends import backend_type
 
 
@@ -68,6 +69,16 @@ def configure_policy_options(cfg, args):
         return
     args.latent_variant = args.latent_variant or model.default_vision
     validate_reference(model, args.latent_variant)
+    budget = backend_type(args.latent_variant).reference_max_age_s
+    if budget is not None:
+        logging.getLogger("robojudo").info("%s visual reference age/idle budget: %.3fs",
+                                            args.latent_variant, budget)
+        for controller in cfg.ctrl:
+            if controller.ctrl_type == "LatentCtrl" and controller.source != "file":
+                controller.max_age_seconds = budget
+                controller.stale_seconds = budget
+        if hasattr(cfg, "visual_timeout_s"):
+            cfg.visual_timeout_s = budget
     if args.policy_path is not None:
         if not model.supports_policy_path:
             raise ValueError("--policy-path requires a V8 or C_full4 configuration")

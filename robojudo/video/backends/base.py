@@ -20,6 +20,7 @@ class VisionReference:
 class VisionBackend(ABC):
     outputs = frozenset({"z"})
     supports_fast_camera = False
+    reference_max_age_s = None  # Optional backend-specific capture/idle budget.
     def run(self, **kwargs):
         # Workers retain their tested file/live timing, loss and EOF semantics.
         return self.worker.run(**kwargs)

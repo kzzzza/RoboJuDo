@@ -1,0 +1,185 @@
+"""Causal TCAM -> latest Decoder pose -> held motion history -> UFO B.
+
+Inspired by robojudo_ly's run_rgb2sm_vision.py: past-only context, newest frame,
+first-frame padding and hold across skipped samples. Its actor consumes u;
+UFO instead needs B's 256-D z and the same-frame pelvis root reference.
+"""
+
+from collections import deque
+import logging
+import time
+
+import numpy as np
+
+from .vision_worker import Sample, VisionWorker
+from .vision_fast import FastVisionWorker
+
+
+class TeacherDecoderB:
+    WINDOW = 50
+
+    def __init__(self, bundle, device):
+        import torch
+        bundle.verify()
+        self.bundle, self.device = bundle, device
+        from lib.model.g1_head import build_g1_regressor
+        from lib.util.ufo_bfm import BackwardEncoder, source_adapter
+        from lib.util.robot_rotation import rot6d_to_quat_wxyz
+
+        # The delivery file includes contact weights, but only instantiate/load
+        # its original G1 decoder. No contact model or IK is imported or called.
+        payload = torch.load(bundle.ROOT / "models/g1_decoder_contact.pt", map_location="cpu", weights_only=True)
+        self.decoder = build_g1_regressor(input_dim=1024, g1_dof=29,
+                                         cfg=bundle.load_info()["frontend_constructor"]["g1_head_config"])
+        self.decoder.load_state_dict(payload["decoder_state_dict"], strict=True)
+        self.decoder.to(device).eval()
+        self.adapter = source_adapter()
+        self.backward = BackwardEncoder()
+        self.to_quaternion = rot6d_to_quat_wxyz
+        self.timings = deque(maxlen=4096)
+        self.reset()
+        logging.getLogger(__name__).info("Teacher realtime: Decoder -> raw state -> B; contact/IK disabled")
+
+    def reset(self):
+        self.motion_history = deque(maxlen=self.WINDOW)
+        self.last_index = None
+        self.last_state = None
+
+    def compute(self, u, sample_time):
+        import torch
+
+        u = torch.as_tensor(u, device=self.device, dtype=torch.float32)
+        if u.shape != (1024,) or not torch.isfinite(u).all():
+            raise ValueError("Teacher requires one finite TCAM feature [1024]")
+        if not np.isfinite(sample_time) or abs(sample_time * 30 - round(sample_time * 30)) > 1e-5:
+            raise ValueError("Teacher requires a 30 Hz sample timestamp")
+        index = round(sample_time * 30)
+        if self.last_index is not None and not 0 < index - self.last_index <= self.WINDOW:
+            raise ValueError("Teacher sample timestamp repeated/backwards or gap requires reset")
+        began = time.monotonic()
+        with torch.inference_mode():
+            motion = self.decoder(u[None])[0]
+            quat = self.to_quaternion(motion[None, 3:9])[0].float().cpu().numpy()
+            motion = motion.float().cpu().numpy()
+        if (motion.shape != (38,) or not np.isfinite(motion).all() or not np.isfinite(quat).all()
+                or not np.isclose(np.linalg.norm(quat), 1, atol=1e-3)):
+            raise ValueError("Invalid teacher raw pose")
+        decoded = time.monotonic()
+        pose = (motion[:3].copy(), quat.copy(), motion[9:].copy())
+        # B requires temporal velocities. Keep past emitted raw poses immutable;
+        # do not re-decode/revise the previous 49 poses with today's TCAM window.
+        if self.last_index is None:
+            self.motion_history.extend([pose] * self.WINDOW)
+        else:
+            self.motion_history.extend([self.motion_history[-1]] * (index - self.last_index - 1))
+            self.motion_history.append(pose)
+        self.last_index = index
+        position, quaternion, dof = (np.stack(items) for items in zip(*self.motion_history))
+        raw = dict(fps=np.array([30], np.int64), root_trans=position, root_rot_quat=quaternion, dof=dof)
+        times = np.arange(index - self.WINDOW + 1, index + 1, dtype=np.float64) / 30
+        # Preserve the existing B state/FK/joint mapping and velocity convention.
+        # There is no contact inference, pose filter, IK or ground correction.
+        obs, privileged = self.adapter.observations(raw, times)
+        z = self.backward.encode(obs[-1:], privileged[-1:])[0].copy()
+        if z.shape != (256,) or not np.isfinite(z).all() or not np.isclose(np.linalg.norm(z), 16, atol=1e-3):
+            raise ValueError("Invalid teacher latent reference")
+        self.last_state = dict(root_position=position[-1].copy(), root_quaternion=quaternion[-1].copy(),
+                               dof=dof[-1].copy(), state=obs[-1].copy(), privileged_state=privileged[-1].copy())
+        self.timings.append((decoded - began, time.monotonic() - decoded))
+        return z, position[-1].copy(), quaternion[-1].copy()
+
+
+class TeacherWorkerMixin:
+    SUPPORTED_VARIANTS = ("teacher",)
+    STRIDE = 1
+    CONTEXT_STRIDE = 4
+
+    def _load_head(self):
+        return TeacherDecoderB(self.bundle, self.device)
+
+    def _warm_head(self):
+        self.head.reset()
+        self.head.compute(self.torch.zeros(1024, device=self.device), 0.)
+        self.head.timings.pop()
+        self.head.reset()
+
+    def reset_stream(self):
+        super().reset_stream()
+        self.head.reset()
+
+    def _consume(self, frame, feature):
+        source_time = frame.source_time if frame.source_time is not None else frame.index / 30.
+        index = int(np.ceil(source_time * 30 - 1e-6))
+        if self.last_sample is not None and index - self.last_sample.index - 1 > self.MAX_GAP:
+            self.reset_stream()
+            self.resets += 1
+        feature = self.torch.as_tensor(feature, device=self.device, dtype=self.torch.float32)
+        if self.last_sample is None:
+            # Match the example's initial left padding without waiting 50 frames.
+            # These are internal history slots; only the real latest sample is sent.
+            for i in range(index - self.WINDOW + 1, index):
+                self._append(Sample(i, frame.index, i / 30., frame.captured_at, feature))
+        return FastVisionWorker._consume(self, frame, feature)
+
+    def _remember_context(self):
+        FastVisionWorker._remember_context(self)
+
+    def _window_u(self):
+        if isinstance(self, FastVisionWorker):
+            return FastVisionWorker._window_u(self)
+        x = self.torch.stack([s.feature for s in self.samples])[None]
+        context = mask = None
+        if self.context:
+            context = self.torch.zeros(1, 2 * self.CONTEXT, 1024, device=self.device)
+            mask = self.torch.zeros(1, 2 * self.CONTEXT, dtype=self.torch.bool, device=self.device)
+            context[0, :len(self.context)] = self.torch.stack(list(self.context))
+            mask[0, :len(self.context)] = True
+        with self.torch.inference_mode():
+            u = self.frontend(x, context_kv=None if context is None else {"img_kv": context},
+                              window_mask=mask, return_motion_feature=True).reshape(self.WINDOW, 1024)
+        return u.float(), x
+
+    def _window_results(self, count=None):
+        began = time.monotonic()
+        u, _ = self._window_u()
+        self.tcam_seconds.append(time.monotonic() - began)
+        began = time.monotonic()
+        sample = self.samples[-1]
+        z, position, quaternion = self.head.compute(u[-1], sample.sample_time)
+        self.backend_seconds.append(time.monotonic() - began)
+        self.last_root_reference = (sample.index, position, quaternion)
+        self.last_emitted = sample.index
+        self.last_output_sample = sample
+        self.result_count += 1
+        if hasattr(self, "_processed_end"):
+            self._processed_end = time.monotonic()
+        return [(sample, z, False)]
+
+    def _finish_metrics(self):
+        backend = self.backend_seconds
+        super()._finish_metrics()
+        self.backend_seconds = backend  # B runs on CPU: retain wall-clock head timing.
+
+    def _extra_metrics(self):
+        metrics = super()._extra_metrics()
+        metrics.update(teacher_algorithm="causal-latest-decoder-raw-state-B",
+                       teacher_window_frames=self.WINDOW, teacher_future_frames=0,
+                       teacher_startup_padding="first-feature-and-pose",
+                       teacher_motion_history="past-predictions-held-on-skips",
+                       teacher_explicit_state_dim=64, teacher_privileged_state_dim=463,
+                       teacher_head_dtype="torch.float32", teacher_B_provider="CPUExecutionProvider",
+                       teacher_contact_enabled=False, teacher_ik_enabled=False, teacher_postprocess="none",
+                       teacher_source=str(self.bundle.ROOT), output_stride="latest processed image")
+        if self.head.timings:
+            values = np.asarray(self.head.timings)
+            for i, name in enumerate(("decode", "state_B")):
+                metrics[f"teacher_{name}_p95_s"] = float(np.percentile(values[:, i], 95))
+        return metrics
+
+
+class TeacherVisionWorker(TeacherWorkerMixin, VisionWorker):
+    pass
+
+
+class FastTeacherVisionWorker(TeacherWorkerMixin, FastVisionWorker):
+    pass

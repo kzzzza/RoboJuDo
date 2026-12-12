@@ -27,7 +27,7 @@ def parse_args():
     parser.add_argument("--record-video", default=None, metavar="PATH", help="Record a headless MP4")
     parser.add_argument("--video-content", choices=("actual", "comparison"), default="actual")
     parser.add_argument("--latent-dir", help="Directory with z.npy and timestamps.npy for a video-file config")
-    parser.add_argument("--latent-variant", choices=("tcn", "tcn-gru"), default=None)
+    parser.add_argument("--latent-variant", choices=("tcn", "tcn-gru", "teacher"), default=None)
     parser.add_argument("--latent-socket", default="/tmp/robojudo_ufo_latent.sock")
     parser.add_argument("--latent-port", type=int, default=5541,
                         help="Jetson loopback TCP port for SSH-forwarded video z")

@@ -7,11 +7,11 @@ from typing import NamedTuple
 import numpy as np
 
 MAGIC = b"RZ02"
-VARIANT_IDS = {"tcn": 1, "tcn-gru": 3}
+VARIANT_IDS = {"tcn": 1, "tcn-gru": 3, "teacher": 5}
 # IDs 0, 2 and 4 are retired; never renumber or reuse a wire ID.
 ID_VARIANTS = {value: key for key, value in VARIANT_IDS.items()}
 VARIANTS = tuple(VARIANT_IDS)
-ROOT_VARIANTS = ("tcn-gru",)
+ROOT_VARIANTS = ("tcn-gru", "teacher")
 HEADER = struct.Struct("<4sBBIQIddd")
 # magic, variant, flags, sample index, session, source frame, sample time,
 # capture monotonic time, produced monotonic time
@@ -72,7 +72,7 @@ def encode_packet(variant: str, sequence: int, capture_time: float, z: np.ndarra
     suffix = b""
     if root:
         if variant not in ROOT_VARIANTS:
-            raise ValueError("Root reference requires tcn-gru")
+            raise ValueError("Root reference requires a root-capable variant")
         p, q = np.asarray(root_position, dtype="<f4"), np.asarray(root_quaternion, dtype="<f4")
         if p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all() or abs(np.linalg.norm(q)-1) > 1e-3:
             raise ValueError("Invalid root reference")

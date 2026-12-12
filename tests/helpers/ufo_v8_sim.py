@@ -33,13 +33,21 @@ def reference_z():
     return z[0].copy()
 
 
-def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", manual_yaw=False):
+def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", manual_yaw=False,
+        teacher_reference=None, reference_latency=0.0, reference_interval=1/30):
     torch.set_num_threads(1)
-    z = reference_z()
+    reference = None
+    if teacher_reference:
+        with np.load(teacher_reference, allow_pickle=False) as data:
+            reference = {key: data[key].copy() for key in ("z", "root_position", "root_quaternion")}
+    z = reference["z"] if reference is not None else reference_z()
     from robojudo.deploy.models import CONTROL_MODELS
     from robojudo.pipeline import pipeline_registry
-    cfg = ConfigManager("g1_ufo_video_camera" + CONTROL_MODELS[policy_version].config_suffix).get_cfg()
+    cfg = ConfigManager("g1_ufo_video_camera" + (CONTROL_MODELS[policy_version].config_suffix or "_amo")).get_cfg()
     cfg.env.render = False
+    if reference is not None:
+        from robojudo.deploy.models import configure_policy_options
+        configure_policy_options(cfg, SimpleNamespace(policy_path=None, latent_variant="teacher", sensor_clock=None))
     if policy_path:
         cfg.policy.policy_path = policy_path
 
@@ -53,22 +61,27 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", 
 
         def get_ctrl_data(self, data):
             now = time.monotonic()
-            frame = int(now * 30)
-            yaw = 0.0 if not turn or self.phase is None else 0.15 * np.sin((frame / 30 - self.phase) * 0.7)
+            frame = int(now / reference_interval)
+            capture_time = frame * reference_interval - reference_latency
+            age = now - capture_time
+            source_valid = self.valid and age <= cfg.ctrl[-1].max_age_seconds
+            yaw = 0.0 if not turn or self.phase is None else 0.15 * np.sin((frame * reference_interval - self.phase) * 0.7)
             return Box(
                 UnitreeCtrl=dict(buttons=self.buttons, axes=self.axes, button_event=[]),
                 LatentCtrl=dict(
-                    valid=self.valid,
+                    valid=source_valid,
+                    age=age,
                     person_lost=not self.valid,
                     ended=False,
                     z=z,
-                    capture_time=now,
-                    produced_time=now,
+                    capture_time=capture_time,
+                    produced_time=frame * reference_interval,
                     frame_id=frame,
                     session_id=self.session,
-                    sample_time=frame / 30,
-                    root_position=np.zeros(3),
-                    root_quaternion=np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]),
+                    sample_time=frame * reference_interval,
+                    root_position=reference["root_position"] if reference is not None else np.zeros(3),
+                    root_quaternion=reference["root_quaternion"] if reference is not None else
+                                    np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]),
                 ),
             )
 
@@ -91,7 +104,7 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", 
         pipeline.step()
         durations.append(time.monotonic() - began)
         heights.append(float(pipeline.env.data.qpos[2]))
-        if pipeline._observing and pipeline._estimate is not None:
+        if getattr(pipeline, "_observing", False) and pipeline._estimate is not None:
             maxages.append(pipeline._estimate["age_s"])
         assert not pipeline._fault_stop, pipeline.stop_reason
         time.sleep(max(0.0, 0.02 - (time.monotonic() - began)))
@@ -145,14 +158,16 @@ def run(output, policy_path=None, seconds=1.0, turn=False, policy_version="v8", 
             passed=True,
             robot_connected=False,
             camera_used=False,
-            reference="offline-static-B-and-heading",
+            reference="saved-teacher-RGB-reference" if reference is not None else "offline-static-B-and-heading",
             tracking_seconds=seconds,
+            reference_latency_s=reference_latency,
+            reference_interval_s=reference_interval,
             manual_yaw_test=manual_yaw,
             turn=turn,
             min_height_m=min(heights),
             control_compute_p99_s=float(np.percentile(durations, 99)),
             control_compute_max_s=max(durations),
-            estimate_age_max_s=max(maxages),
+            estimate_age_max_s=max(maxages) if maxages else None,
             control=pipeline.metrics(),
             visual_commands=list(pipeline.video_metrics),
         )
@@ -178,6 +193,10 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=1.0)
     parser.add_argument("--turn", action="store_true")
     parser.add_argument("--manual-yaw", action="store_true", help="Exercise 5-degree stick trim in simulation")
-    parser.add_argument("--policy-version", choices=("v8", "c-full4"), default="v8")
+    parser.add_argument("--policy-version", choices=("m0", "v8", "c-full4"), default="v8")
+    parser.add_argument("--teacher-reference", help="Saved teacher z/root NPZ; simulation only")
+    parser.add_argument("--reference-latency", type=float, default=0.0)
+    parser.add_argument("--reference-interval", type=float, default=1/30)
     args = parser.parse_args()
-    run(args.output, args.policy_path, args.seconds, args.turn, args.policy_version, args.manual_yaw)
+    run(args.output, args.policy_path, args.seconds, args.turn, args.policy_version, args.manual_yaw,
+        args.teacher_reference, args.reference_latency, args.reference_interval)

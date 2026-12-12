@@ -1,5 +1,90 @@
 # 验证记录
 
+## teacher 参考 robojudo_ly 改为无接触实时路径（2026-12-12）
+
+按用户要求参考 `/home/kz/my_code/util/deploy/robojudo_ly`，提交
+`d13ec2762c1784cbaec9ac9781077c97ffe2536c`，主要对应 `scripts/run_rgb2sm_vision.py:395-455`。
+该仓库实际使用 TCAM u → RGB2SuperMimic Actor，不是 UFO Decoder+B 部署；
+本次采用其因果窗口、首帧填充、跳帧保持和最新帧输出方式，保留本项目 UFO B 及骨盆 yaw 契约。
+以下较早的接触/IK 优化章节是历史记录，**不再描述当前 teacher 路径**。
+
+当前：TCAM → 单帧 Decoder → 保存过去原始姿态的 50 帧历史 → StateAdapter → B。
+不实例化接触网络，不导入/运行姿态滤波、接触 IK、落地与非穿地处理；旧 CPU IK/FK 编译辅助代码删除。
+B 所需的 FK、关节映射、差分/速度平滑仍保留。过去姿态不被当前窗口重新解码，首帧填充历史，
+漏检与长断流复位清空时序。不改 TCN/TCN-GRU、协议编号、控制状态机和检查阈值。
+
+相关回归共 **102 项及 3 个子测试通过**（100 项非 socket 回归，20 项教师完整测试包含重叠）。
+覆盖独立原包 Decoder 和 B 数值对照、原始根/关节输出、不可变历史与跳帧保持、首帧填充、
+仅过去上下文、丢人/恢复/长断流/EOF、禁止导入接触后处理、M0/V8/C_full4 real/sim 参数路由，
+以及 Unix socket → V8/C_full4 实际模型的同帧 z/root 接线。
+
+本机 GPU 使用保存的 1280×720 全身 RGB 图片，按 30Hz 连续输入 240 帧，全部 240 帧产生输出，
+无采集丢帧；处理率约 29.9Hz，采集到输出 P95 **54.8ms**、最大 **60.1ms**，
+输出间隔 P95 **34.7ms**。Decoder P95 1.24ms、StateAdapter+B P95 6.07ms。
+该测量没有相机采集、MuJoCo 渲染或真人动作变化，不保证现场始终 30Hz，也不代表抖动已解决。
+
+M0 和 C_full4 分别使用本轮新 teacher 生成的 z/root，在 MuJoCo 中按 40ms 更新、
+额外 70ms 推理延迟通过 A→Y→B、TRACKING 两秒、Y 回退、R2 和重新 A/Y。
+最低高度分别为 0.7390m、0.7385m；只是固定参考下的短时状态机/物理验证，真人动作与实机仍待验证。
+
+验证产物保存在 worktree `.local/teacher_realtime/`：benchmark.json、reference.npz、
+regression.log、model_transport_tests.log 和 MuJoCo 报告。没有向真实机器人发送命令。
+当前算法契约与限制见 [模型说明](models-camera.md#teacher实时-decoder--b不使用接触)。
+
+## teacher B 切换失败与接触 IK 性能修复（2026-12-12）
+
+现场日志：原仓库 `.local/camera_demo/run_20261212_125739_25096/`。
+B 被正常接收，但参考过期导致标定中断或拒绝：采集到发送中位数 407.6ms、P95 445.2ms，
+输出间隔中位数 390.9ms、P95 427.3ms；等待下一帧时采集年龄越过 500ms。
+实际输出率 2.63Hz，UFO 推理次数 0；RZ03 正常，失效时控制器清空 root，日志中的 root=False
+不代表教师没有输出根姿态。后处理 P95 384.5ms 是主要瓶颈；控制计算 P99 7ms，
+AHRS 最大年龄 8.56ms，无锁定故障。汇总还包含 207 次漏检、两次重置，不能据此推断每次漏检时段。
+
+此前静态图片基准未覆盖接触 IK 重计算路径。新增强制双脚接触的离线完整视觉压力测试，
+原 CUDA IK 输出 1.46Hz、采集到输出 P95 842ms；CPU 设备绑定、推理模式和原始 FK 编译缓存后，
+输出 5.14Hz、采集到输出 P95 228.5ms、输出间隔 P95 197.8ms，下一输出前参考年龄最大 428.2ms。
+本测试使用固定历史全身 RGB、合成双脚接触标签，未用实时相机；不能将其直接作为现场实测帧率。
+预览跟随推理输出，不承诺 30FPS。视觉预算仍为 500ms，没有改采集时间、阈值或状态机。
+
+修改仅针对教师后处理执行方式，保留原包滤波、接触门控、IK 次数和 B。
+不修改供应源码及共享 torch.cuda；IK 内部固定 XML 的 FK 在加载时编译并验证数值。
+无接触、双脚、单脚 CPU/GPU 对照的最大 root/dof 差小于 2e-7；
+固定 CPU 原实现与编译实现的强接触测试逐元素相等。
+相关回归 **35 项及 3 个子测试通过**（33 项非 socket 回归 + 单独 16 项教师测试，去除重复）。
+
+MuJoCo 用保存的教师参考，按 5Hz 更新、250ms 推理延迟模拟数据年龄，
+通过 A→Y→B、TRACKING 两秒、Y 回退、R2 和重新 A/Y，最低高度 0.7385m。
+这是时效与状态机的软件验证，尚待原现场相机复测；没有运行真实机器人。
+产物位于 worktree `.local/teacher_latency_fix/`，包含 profile.json、stress_gpu.json、stress_cpu.json、
+c_full4_delayed_sim.json 和对应测试日志。
+
+## teacher 原始教师前端（2026-12-12）
+
+在本机共享包 `.local/rgb_bfm/original_pipeline` 找到原始 Decoder/contact 与 B，
+供应包 210 文件校验通过；路径和两个模型哈希见 [模型说明](models-camera.md#teacher原始-decoder--b)。
+新增 `--variant teacher`，RZ02/RZ03 使用新编号 5，M0/V8/C_full4 的 real/sim 启动能力检查均覆盖。
+
+软件回归合计 **135 项及 3 个子测试通过**（分批运行）：
+原包独立数值对照、64/463 状态维度、z 范数、同帧根参考、时间轴、9/10 帧漏检、会话复位、EOF，
+以及既有架构/TCN/TCN-GRU/CLI/录制/C_full4/yaw 补偿回归。
+新增两项 Unix socket → V8/C_full4 实际模型测试需在允许本地绑定的环境执行；
+首轮沙箱拒绝绑定，允许绑定后修正测试丢人包为协议要求的全零 z，最终两项通过。
+
+GPU 完整视觉链使用此前保存的全身 RGB 图片重复输入 240 帧、按 30Hz 采集节奏推进，
+未打开相机：处理 148 帧，采集队列丢弃 92 帧，窗口就绪后输出 99 次。
+采集到输出 P95 **96.16ms**、最大 **100.78ms**，输出间隔 P95 **66.63ms**；
+教师后处理 P95 33.07ms，状态构造+B P95 5.88ms。
+这仅是静态图片下的本机性能，不是动态动作质量、持续 30Hz 输出或机械响应延迟的验证。
+
+保存的教师 z/root 作为固定参考，M0 和 C_full4 分别在 MuJoCo 中通过
+A→Y→B、TRACKING 1 秒、Y 回退、R2 停止和重新 A/Y；最低高度分别约 0.739m、0.738m。
+参考采集年龄在该离线物理检查中模拟为当前时间，因此此检查不用于估计端到端延迟。
+相机实时闭环、真人静止抖动是否改善、真机持续跟随均尚未验收。
+
+产物位于 worktree `.local/teacher_validation/`：`benchmark.json`、`reference.npz`、
+`m0_sim.json`、`c_full4_sim.json`、`tests.log`、`socket-tests.log`。测试与性能脚本没有运行真实 DDS 控制。
+新接口的实时窗口语义、500ms 视觉预算和原包全视频算法的区别见模型说明。
+
 ## 手动 yaw 补偿 worktree（2026-12-12）
 
 基于 `5dc1103`，分支 `feature/ufo-manual-yaw-compensation`。V8/C_full4 采用

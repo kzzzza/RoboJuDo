@@ -30,7 +30,8 @@ def main():
     parser.add_argument("--detector-backend", choices=("auto", "torch", "tensorrt"), default="auto")
     parser.add_argument("--accel-dir", default=str(ROOT / ".local/vision_accel"))
     parser.add_argument("--packages", default=str(ROOT / ".local/rgb_bfm"))
-    parser.add_argument("--variant", choices=("tcn", "tcn-gru"), default="tcn")
+    from robojudo.video.backends import VISION_BACKENDS, create_backend
+    parser.add_argument("--variant", choices=tuple(VISION_BACKENDS), default="tcn")
     parser.add_argument("--emit-root", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
@@ -42,16 +43,8 @@ def main():
     os.environ.setdefault("YOLO_CONFIG_DIR", str(runtime))
     os.environ.setdefault("MPLCONFIGDIR", str(runtime))
     from robojudo.video.latent_packet import decode_packet
-    from robojudo.video.vision_worker import VisionWorker
-
-    if args.vision_profile == "low-latency":
-        from robojudo.video.vision_fast import FastVisionWorker
-
-        worker = FastVisionWorker(args.packages, args.variant, args.device,
-                                  cache_dir=args.accel_dir, hmr_backend=args.hmr_backend,
-                                  detector_backend=args.detector_backend)
-    else:
-        worker = VisionWorker(Path(args.packages), args.variant, args.device)
+    args.camera = None
+    worker = create_backend(args).worker
     endpoint = directory / "vision.sock"
     if endpoint.exists():
         raise FileExistsError(f"Refusing to replace existing socket: {endpoint}")

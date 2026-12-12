@@ -1,12 +1,12 @@
 # UFO 部署
 
-控制接口为原始 **M0**、**V8 yaw 残差策略**、**C_full4 selected16000 z 修正策略**，AMO 用作可选平衡与回退。视觉接口为 **TCN、TCN-GRU**。
+控制接口为原始 **M0**、**V8 yaw 残差策略**、**C_full4 selected16000 z 修正策略**，AMO 用作可选平衡与回退。视觉接口为 **TCN、TCN-GRU、teacher**。
 
-| 控制接口 | TCN | TCN-GRU | 辅助 AMO |
-| --- | --- | --- | --- |
-| M0 | z | z | 可选 |
-| V8 | 不支持：缺少根姿态 | 同帧 z/root | 必需 |
-| C_full4 | 不支持：缺少根姿态 | 同帧 z/root | 必需 |
+| 控制接口 | TCN | TCN-GRU | teacher | 辅助 AMO |
+| --- | --- | --- | --- | --- |
+| M0 | z | z | z | 可选 |
+| V8 | 不支持：缺少根姿态 | 同帧 z/root | 同帧 z/root | 必需 |
+| C_full4 | 不支持：缺少根姿态 | 同帧 z/root | 同帧 z/root | 必需 |
 
 - [部署与操作](deployment.md)：工作站、MuJoCo、Jetson/SSH、文件回放、启动检查。
 - [架构与模型扩展](architecture.md)：原生注册接口、数据契约、扩展示例、命令迁移。

@@ -42,11 +42,11 @@
 
 ## UFO 扩展与维护
 
-- 当前主控制为 M0、V8、C_full4 selected16000；AMO 为辅助站立/回退。视觉仅 TCN、TCN-GRU。规范与命令统一见 `docs/ufo/README.md`，模型扩展见 `docs/ufo/architecture.md`。
+- 当前主控制为 M0、V8、C_full4 selected16000；AMO 为辅助站立/回退。视觉为 TCN、TCN-GRU、teacher。规范与命令统一见 `docs/ufo/README.md`，模型扩展见 `docs/ufo/architecture.md`。
 - 保持原生 Policy/PolicyWrapper/Controller/Environment/Pipeline 接口及关节名称映射。配置按机器人专属 policy/env/pipeline 分层；部署文件只装配组件。
 - `UfoV8Pipeline` 直接继承 `UfoAmoPipeline`；后者直接基于 Pipeline。公共反馈/参考辅助方法在 `ufo_runtime`，AHRS 和原始传感契约在 `robojudo/estimation`，不依赖视觉模型。
-- 视觉后端使用原生 Registry 惰性加载，两种实现通过 outputs 声明能力。部署入口共用 `robojudo/deploy`；不要重新在多个脚本堆积版本分支。
-- RZ02/RZ03 的 TCN=1、TCN-GRU=3 保持稳定；退休编号 0/2/4 不可复用。V8 与 C_full4 要求同帧 z/root，SSH 仍仅为 M0 z 链路。
+- 视觉后端使用原生 Registry 惰性加载，各实现通过 outputs 声明能力。部署入口共用 `robojudo/deploy`；不要重新在多个脚本堆积版本分支。
+- RZ02/RZ03 的 TCN=1、TCN-GRU=3、teacher=5 保持稳定；退休编号 0/2/4 不可复用。V8 与 C_full4 要求同帧 z/root，SSH 仍仅为 M0 z 链路。
 - M0 历史按新到旧、先读后写。V8 成功发送的实际目标才回写动作历史。检查阈值与状态转换不可在结构重构中隐式改变。
 - SensorMujocoEnv 使用独立渲染 MjData，短锁复制状态、锁外 GL/录像；不能持物理锁等待窗口。公共渲染仍是 MujocoEnv 的功能。
 - 模型、缓存、输出留在本仓库 `.local/` 或已有 assets 路径；不向 my_data/my_modle 新建文件，不修改供应包源码与哈希。original_pipeline 中仍有共享特征模型和 B，不可按旧接口名称整目录删除。
@@ -56,3 +56,5 @@
 - C_full4 CLI 为 `--policy-version c-full4`，配置后缀 `_c_full4`。它用 725 维输入修正 z、按原 z 范数归一化后运行冻结 Actor，不使用 V8 动作残差。`UfoHeadingPolicy` 共用历史/yaw，`UfoCFull4Pipeline` 复用 V8 AHRS 生命周期；真机不再执行独立启动预检或读取 readiness 文件；`--sensor-clock` 显式传入运行环境，授权和运行时检查保留。供应源码及 best.pt 保持哈希不变。
 
 - TCN/TCN-GRU 实时人物漏检：前 9 帧复用最后有效 z/root，第 10 帧报告丢人并复位；检测恢复清零。held 包保留原采集时间，按本次生成时间检查时效；不能修改普通参考时间戳来绕过超时。
+
+- teacher 参考 robojudo_ly 的因果实时前端，只加载原包 Decoder，最新 u → 原始姿态历史 → StateAdapter(64+463) → B，不加载 contact 或运行姿态滤波/IK。50 帧首帧填充，跳帧保持旧特征/旧姿态，仅记忆过去上下文；输出同帧骨盆 z/root。B 的 FK/速度契约保留，不移植示例的 SuperMimic Actor 或躯干 yaw。teacher 的 500ms 视觉预算不变，保留真实采集时间；传感器/AHRS 阈值不变。

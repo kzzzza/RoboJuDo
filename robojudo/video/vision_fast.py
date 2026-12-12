@@ -26,8 +26,8 @@ class FastVisionWorker(VisionWorker):
 
     def __init__(self, packages, variant, device, *, cache_dir=DEFAULT_CACHE, hmr_backend="auto",
                  detector_backend="auto"):
-        if variant not in ("tcn", "tcn-gru") or torch.device(device).type != "cuda":
-            raise ValueError("Low-latency vision requires CUDA and tcn/tcn-gru; use legacy for other modes")
+        if variant not in self.SUPPORTED_VARIANTS or torch.device(device).type != "cuda":
+            raise ValueError("Low-latency vision requires CUDA and a supported backend; use legacy for other modes")
         torch.cuda.set_device(device)
         self.cache_dir = Path(cache_dir)
         self.cache = validated_cache(self.cache_dir, Path(packages) / "original_pipeline", device)
@@ -54,16 +54,19 @@ class FastVisionWorker(VisionWorker):
                 self._temporal_forward(torch.zeros(1, 50, 1024, device=device),
                                        torch.zeros(1, 16, 1024, device=device),
                                        torch.zeros(1, 16, dtype=torch.bool, device=device))
-                if self.variant == "tcn-gru":
-                    self.head(torch.zeros(1, 2, 1024, device=device))
-                else:
-                    self.head(torch.zeros(1, 64, 1024, device=device),
-                              torch.ones(1, 64, dtype=torch.bool, device=device))
+                self._warm_head()
         torch.cuda.synchronize(device)
         self.warmup_s = time.monotonic() - began
         self.reset_stream()
         print(f"Low-latency vision: HMR2={self.hmr_backend}, TCAM={self.temporal_backend}, "
               f"YOLOv8x={self.detector_backend} every frame; one new z per processed image", flush=True)
+
+    def _warm_head(self):
+        if self.variant == "tcn-gru":
+            self.head(torch.zeros(1, 2, 1024, device=self.device))
+        else:
+            self.head(torch.zeros(1, 64, 1024, device=self.device),
+                      torch.ones(1, 64, dtype=torch.bool, device=self.device))
 
     def _load_detector(self):
         from ultralytics import YOLO

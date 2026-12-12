@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .latent_packet import encode_packet
+from .latent_packet import ROOT_VARIANTS, encode_packet
 from .vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
 
 
@@ -39,6 +39,7 @@ class Sample:
 
 
 class VisionWorker:
+    SUPPORTED_VARIANTS = ("tcn", "tcn-gru")
     WINDOW = 50
     STRIDE = 4
     CONTEXT = 8
@@ -46,7 +47,7 @@ class VisionWorker:
     PERSON_LOSS_FRAMES = 10
 
     def __init__(self, packages: Path, variant: str, device: str):
-        if variant not in ("tcn", "tcn-gru"):
+        if variant not in self.SUPPORTED_VARIANTS:
             raise ValueError(variant)
         self.variant = variant
         self.device = device
@@ -58,23 +59,7 @@ class VisionWorker:
         self.detector = self._load_detector()
         self.visual = self._load_visual()
         self.frontend = self._load_frontend()
-        if variant == "tcn-gru":
-            try:
-                from .model_assets import load_root_head
-            except ImportError:
-                from model_assets import load_root_head
-            self.head = load_root_head(device)
-        else:
-            student = self.packages / f"{variant}_pipeline"
-            spec = importlib.util.spec_from_file_location("rgb_bfm_uz_head", student / "code/uz_head.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            payload = torch.load(student / "models/distilled_head.pt", map_location="cpu", weights_only=True)
-            kind = "causal_tcn"
-            if payload["model_config"]["kind"] != kind:
-                raise ValueError(f"Expected {kind} head in {student}")
-            self.head = module.UZHead(**payload["model_config"]).to(device).eval()
-            self.head.load_state_dict(payload["state_dict"], strict=True)
+        self.head = self._load_head()
         self.last_box = None
         self.detected_box = None
         self.missing_boxes = 0
@@ -99,6 +84,26 @@ class VisionWorker:
         self.sent_ids = []
         self.sent_z = []
         self.sent_times = []
+
+    def _load_head(self):
+        if self.variant == "tcn-gru":
+            try:
+                from .model_assets import load_root_head
+            except ImportError:
+                from model_assets import load_root_head
+            return load_root_head(self.device)
+        else:
+            student = self.packages / f"{self.variant}_pipeline"
+            spec = importlib.util.spec_from_file_location("rgb_bfm_uz_head", student / "code/uz_head.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            payload = self.torch.load(student / "models/distilled_head.pt", map_location="cpu", weights_only=True)
+            kind = "causal_tcn"
+            if payload["model_config"]["kind"] != kind:
+                raise ValueError(f"Expected {kind} head in {student}")
+            head = module.UZHead(**payload["model_config"]).to(self.device).eval()
+            head.load_state_dict(payload["state_dict"], strict=True)
+            return head
 
     def _load_visual(self):
         return self.bundle.load_visual(self.device)
@@ -369,8 +374,8 @@ class VisionWorker:
             raise ValueError("--output-dir records finite videos only; live camera memory must stay bounded")
         if show_detection_box and (video is not None or not show_camera):
             raise ValueError("Detection boxes require a camera preview")
-        if emit_root and (self.variant != "tcn-gru" or tcp_host is not None):
-            raise ValueError("Root packets require tcn-gru over a local socket")
+        if emit_root and (self.variant not in ROOT_VARIANTS or tcp_host is not None):
+            raise ValueError("Root packets require a root-capable backend over a local socket")
         raw_source = replay_video(video) if video is not None else camera_frames(
             camera, backend=camera_backend, rotation=camera_rotation)
         endpoint = Path(socket_path)
@@ -483,7 +488,7 @@ class VisionWorker:
                     "capture_to_send_p95_s": percentile(self.capture_to_send, 95)}
             if self.variant == "tcn-gru":
                 data["head_dtype"] = str(next(self.head.parameters()).dtype)
-                data["reference_protocol"] = "RZ03" if emit_root else "RZ02"
+            data["reference_protocol"] = "RZ03" if emit_root else "RZ02"
             data["update_interval_p50_s"] = percentile(self.send_intervals, 50)
             data["update_interval_p95_s"] = percentile(self.send_intervals, 95)
             data.update(self._extra_metrics())

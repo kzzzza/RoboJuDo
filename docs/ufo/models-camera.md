@@ -78,3 +78,47 @@ TCN 与 TCN-GRU 的普通/加速实时路径都按实际检测帧计数：连续
 复用 z 和根姿态保持同源，保留原始采集时间、源帧号，以 `held=true` 显式标记，并用递增序号/样本时间表示当前输出时刻。复用包的时效以产生本次复用决定的时间衡量，断流仍由接收超时和 Pipeline 时效检查处理。未漏检的真实参考继续使用采集时间检查。EOF、R2、AHRS 和机器人反馈故障不会获得此宽限。
 
 控制日志中的 `capture_to_pd_s` 继续反映原始数据年龄，`held` 标记可区分复用；视觉统计增加 `detection_misses`、`held_references`、`person_loss_frames`。有效推理延迟统计不混入复用参考。仅实时路径应用宽限，完整视频处理算法不变。
+
+## teacher：实时 Decoder + B（不使用接触）
+
+本机模型位于 `.local/rgb_bfm/original_pipeline/`：
+
+| 资产 | SHA-256 |
+| --- | --- |
+| `models/g1_decoder_contact.pt` | `d560242e585d54d6f29c894104a83e4595f6721574469305be5be7b658ae1899` |
+| `models/ufo_g1/backward_encoder.onnx` | `4e79c623773cd9da38a3b8c91bd9799fe8dc5804ece51682f223b33bcbbaaa19` |
+
+仍验证供应包 210 个文件，只实例化并加载 checkpoint 中的 `decoder_state_dict`。
+文件名包含 contact，但运行时不加载接触网络、不做接触预测、姿态滤波、IK、落地或非穿地修正；
+此前 teacher 的接触后处理与编译 FK 路径已从当前实现删除。
+
+参考本机 `robojudo_ly` 的 `scripts/run_rgb2sm_vision.py`（提交
+`d13ec2762c1784cbaec9ac9781077c97ffe2536c`）：使用最近 50 个 30Hz 逻辑样本、仅过去的 TCAM 上下文，
+每 4 个逻辑样本更新上下文，跳帧保持旧特征；首帧向左填充窗口，不等待 50 帧。
+只解码最新 u 得到根位置、6D 根旋转和 29 关节角。
+
+示例仓库把 u 直接交给 RGB2SuperMimic Actor，并用躯干 yaw 初始化对齐，没有 UFO B 接口。
+本仓库为兼容 M0/V8/C_full4，使用以下链路：
+
+`RGB → 检测/HMR2 → TCAM → 最新帧 Decoder → 原始姿态历史 → StateAdapter → B → z`
+
+保留最近 50 个逻辑时刻的**过去实际预测**，跳帧时保持上次姿态，首帧姿态填充初始历史；
+不会用当前 TCAM 窗口重新解码、更改过去的预测。原始姿态送入既有 StateAdapter，保留其
+关节名称映射、FK、速度差分及速度平滑约定，生成 64 维 state 和 463 维 privileged_state。
+这项 B 输入处理与已移除的姿态/接触后处理不同，仍是 UFO 网络契约的一部分。
+z 为 float32[256]、范数 16；根参考为同帧原始**骨盆**位置及 wxyz 四元数。
+V8/C_full4 保留 B 键相对 yaw 标定，不采用示例仓库的躯干 yaw 控制规则。
+
+`--variant teacher` 继续支持 sim/工作站 real；默认视觉选择、相机参数、检测框、录像与十帧漏检规则不变。
+`low-latency` 使用现有 HMR2/TCAM 加速；`legacy` 使用普通特征模型。
+Decoder 保持 FP32，B 为单线程 ONNX CPU；两条路径使用相同的因果时序和 Decoder/B。
+不复制示例仓库的 YOLO11s、SuperMimic Actor、TCP 协议或固定播放延迟，不需要 TRAM 标定。
+
+保持 teacher 现有的 500ms 视觉时效预算，采集时间不修改。
+无接触版本本机固定全身 RGB 测试约 29.9Hz，240 帧均产生输出，无采集丢帧；
+采集到输出 P95 54.8ms，输出间隔 P95 34.7ms。该数据不代表现场相机、机械响应或抖动验收。
+启动日志应显示 `Teacher realtime: Decoder -> raw state -> B; contact/IK disabled`。
+指标记录 `teacher_algorithm=causal-latest-decoder-raw-state-B`，contact/IK 均为 false。
+
+这是用户要求的实时原始姿态模式，z 数值会与此前经过姿态滤波/接触 IK 的 teacher 不同，
+也不等同于供应包完整视频离线教师。动作质量需要重新现场观察。

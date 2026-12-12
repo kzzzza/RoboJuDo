@@ -103,3 +103,57 @@ UFO_REAL_ROBOT_OK=1 .venv/bin/python scripts/run_ufo_workstation_real.py \
   --camera-backend k4a --camera 0 \
   --vision-profile low-latency
 ```
+
+## 4. C_full + teacher
+
+复用上述公共环境设置。teacher 采用参考 `robojudo_ly` 的实时方式：
+TCAM → 最新帧 Decoder → 原始姿态历史 → B，**不使用接触网络和 IK**。
+首帧填充 50 帧初始窗口，无未来播放缓冲；视觉年龄/断流预算保持 500ms。
+启动日志应显示 `Teacher realtime: Decoder -> raw state -> B; contact/IK disabled`。
+操作仍为 A→Y→B，B 标定时保持静止；`--show-detection-box` 显示检测框。
+详细差异见 [模型说明](models-camera.md#teacher实时-decoder--b不使用接触)。
+
+### 仿真
+
+```bash
+.venv/bin/python scripts/run_ufo_camera_demo.py \
+  --policy-version c-full4 --variant teacher --with-amo \
+  --camera-backend k4a --camera 0 \
+  --vision-profile low-latency --show-detection-box
+```
+
+### 真机
+
+```bash
+UFO_REAL_ROBOT_OK=1 .venv/bin/python scripts/run_ufo_workstation_real.py \
+  --net-if enp8s0 --policy-version c-full4 --sensor-clock dds-source \
+  --variant teacher --with-amo \
+  --camera-backend k4a --camera 0 \
+  --vision-profile low-latency --show-detection-box
+```
+
+V8 使用相同命令，将 `--policy-version c-full4` 改为 `--policy-version v8`。
+这两种控制模型均由启动器自动要求同帧根参考。
+
+## 5. m0 + teacher
+
+### 仿真
+
+```bash
+.venv/bin/python scripts/run_ufo_camera_demo.py \
+  --policy-version m0 --variant teacher --with-amo \
+  --camera-backend k4a --camera 0 \
+  --vision-profile low-latency --show-detection-box
+```
+
+### 真机
+
+```bash
+UFO_REAL_ROBOT_OK=1 .venv/bin/python scripts/run_ufo_workstation_real.py \
+  --net-if enp8s0 --policy-version m0 --variant teacher --with-amo \
+  --camera-backend k4a --camera 0 \
+  --vision-profile low-latency --show-detection-box
+```
+
+仿真可追加 `--record`，保存到 `output/record/c_full_teacher/<时间戳>/` 或
+`output/record/m0_teacher/<时间戳>/`。目前仅完成软件验证，teacher 的真人跟随质量及真机动作尚未验收。

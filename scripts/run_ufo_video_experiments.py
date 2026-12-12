@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--record-video", action="store_true")
     parser.add_argument("--mode", choices=("vision", "transport"), default="vision",
                         help="transport replays saved z only, for controller diagnostics")
-    parser.add_argument("--variants", nargs="+", choices=("tcn", "tcn-gru"), default=["tcn"])
+    parser.add_argument("--variants", nargs="+", choices=("tcn", "tcn-gru", "teacher"), default=["tcn"])
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     output = Path(args.output).resolve()

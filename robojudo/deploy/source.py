@@ -37,7 +37,7 @@ def main():
         parser.error("--show-detection-box requires --camera and --show-camera")
     if args.emit_root and (not {"root_position", "root_quaternion"}.issubset(backend_type(args.variant).outputs)
                            or args.ssh_target):
-        parser.error("--emit-root requires tcn-gru and a local socket")
+        parser.error("--emit-root requires a root-capable backend and a local socket")
     if args.ssh_target and args.ssh_target.startswith("-"):
         parser.error("--ssh-target must be a host or user@host")
     if not 1 <= args.tcp_port <= 65535:
