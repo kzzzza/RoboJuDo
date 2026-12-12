@@ -1,4 +1,4 @@
-"""Workstation routing and preflight must never silently fall back to Jetson."""
+"""Workstation routing must never silently fall back to Jetson."""
 
 import importlib
 import importlib.util
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load_script(name):
-    modules = {"run_ufo_workstation_real": "workstation", "run_ufo_camera_demo": "camera", "run_ufo_video_source": "source", "check_ufo_v8": "heading_preflight"}
+    modules = {"run_ufo_workstation_real": "workstation", "run_ufo_camera_demo": "camera", "run_ufo_video_source": "source"}
     if name in modules:
         return importlib.import_module("robojudo.deploy." + modules[name])
     spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
@@ -48,11 +48,10 @@ class WorkstationCliTests(unittest.TestCase):
         with TemporaryDirectory() as directory, \
                 patch.object(sys, "argv", ["runner", "--net-if", "lo", "--with-amo", "--no-preview", "--output", directory]), \
                 patch.dict(os.environ, {"UFO_REAL_ROBOT_OK": "1"}), \
-                patch.object(cli, "checked") as checked, \
+                patch.object(cli.subprocess, "run", side_effect=AssertionError("Unexpected preflight subprocess")), \
                 patch.object(cli.subprocess, "Popen", side_effect=spawn), patch.object(cli, "stop"):
             cli.main()
         self.assertIn("g1_ufo_video_real_workstation_amo", commands[0])
-        self.assertIn("g1_ufo_video_real_workstation_amo", checked.call_args_list[-1].args[0])
 
     def test_amo_vision_crash_keeps_control_until_operator_exit(self):
         from tempfile import TemporaryDirectory
@@ -72,7 +71,7 @@ class WorkstationCliTests(unittest.TestCase):
         with TemporaryDirectory() as directory, \
                 patch.object(sys, "argv", ["runner", "--net-if", "lo", "--with-amo", "--no-preview", "--output", directory]), \
                 patch.dict(os.environ, {"UFO_REAL_ROBOT_OK": "1"}), \
-                patch.object(cli, "checked"), patch.object(cli.subprocess, "Popen", side_effect=spawn), \
+                patch.object(cli.subprocess, "run", side_effect=AssertionError("Unexpected preflight subprocess")), patch.object(cli.subprocess, "Popen", side_effect=spawn), \
                 patch.object(cli, "stop") as stop, \
                 patch.object(cli.time, "sleep", side_effect=KeyboardInterrupt) as waiting:
             cli.main()
@@ -126,31 +125,18 @@ class WorkstationCliTests(unittest.TestCase):
         with TemporaryDirectory() as directory, \
                 patch.object(sys, "argv", ["runner", "--net-if", "wlan0", "--no-preview", "--output", directory]), \
                 patch.dict(os.environ, {"UFO_REAL_ROBOT_OK": "1"}), \
-                patch.object(cli, "checked") as checked, \
+                patch.object(cli.subprocess, "run", side_effect=AssertionError("Unexpected preflight subprocess")), \
                 patch.object(cli.subprocess, "Popen", side_effect=spawn), patch.object(cli, "stop"):
             cli.main()
         self.assertEqual(len(commands), 2)
         self.assertIn("g1_ufo_video_real_workstation", commands[0])
         self.assertEqual(commands[0][commands[0].index("--net-if") + 1], "wlan0")
-        self.assertIn("--read-only", checked.call_args_list[-1].args[0])
         self.assertEqual(commands[0][commands[0].index("--latent-socket") + 1],
                          commands[1][commands[1].index("--socket") + 1])
         self.assertEqual(commands[1][commands[1].index("--variant") + 1], "tcn")
         self.assertEqual(commands[1][commands[1].index("--vision-profile") + 1], "auto")
         self.assertTrue(all("--ssh-target" not in command for command in commands))
 
-    def test_preflight_failure_does_not_start_control(self):
-        from tempfile import TemporaryDirectory
-
-        cli = load_script("run_ufo_workstation_real")
-        with TemporaryDirectory() as directory, \
-                patch.object(sys, "argv", ["runner", "--net-if", "lo", "--no-preview", "--output", directory]), \
-                patch.dict(os.environ, {"UFO_REAL_ROBOT_OK": "1"}), \
-                patch.object(cli, "checked", side_effect=RuntimeError("model corrupt")), \
-                patch.object(cli.subprocess, "Popen") as spawn:
-            with self.assertRaisesRegex(RuntimeError, "model corrupt"):
-                cli.main()
-            spawn.assert_not_called()
 
     def test_metrics_write_failure_still_stops_and_closes_control(self):
         import robojudo.pipeline
@@ -201,23 +187,6 @@ class WorkstationCliTests(unittest.TestCase):
         self.assertEqual(events, ["stop", "metrics"])
         pipeline.ctrl_manager.shutdown.assert_called_once()
         pipeline.env.shutdown.assert_called_once()
-
-    def test_read_only_preflight_never_creates_publisher_or_releases_mode(self):
-        from test_g1_workstation_dds import Subscriber
-
-        if importlib.util.find_spec("unitree_sdk2py") is None:
-            self.skipTest("Install the workstation SDK")
-        cli = load_script("check_ufo_m0_real")
-        with patch.object(sys, "argv", ["check", "--config", "g1_ufo_video_real_workstation",
-                                       "--net-if", "lo", "--latent-variant", "tcn", "--read-only"]), \
-                patch.object(cli, "check_host"), \
-                patch("unitree_sdk2py.core.channel.ChannelFactoryInitialize"), \
-                patch("unitree_sdk2py.core.channel.ChannelSubscriber", Subscriber), \
-                patch("unitree_sdk2py.core.channel.ChannelPublisher") as publisher, \
-                patch("robojudo.environment.utils.g1_motion_mode.ensure_debug_mode") as release:
-            cli.main()
-            publisher.assert_not_called()
-            release.assert_not_called()
 
 
 if __name__ == "__main__":

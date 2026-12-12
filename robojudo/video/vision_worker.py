@@ -8,7 +8,7 @@ import secrets
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +35,7 @@ class Sample:
     sample_time: float
     captured_at: float
     feature: object  # NumPy in the legacy path, GPU tensor in the accelerated path
+    held: bool = False
 
 
 class VisionWorker:
@@ -42,6 +43,7 @@ class VisionWorker:
     STRIDE = 4
     CONTEXT = 8
     MAX_GAP = 49  # one window can reconstruct at most fifty missing samples
+    PERSON_LOSS_FRAMES = 10
 
     def __init__(self, packages: Path, variant: str, device: str):
         if variant not in ("tcn", "tcn-gru"):
@@ -116,6 +118,7 @@ class VisionWorker:
         return {"vision_profile": "legacy"}
 
     def reset_stream(self):
+        self._last_valid_reference = None
         self.root_head_state = None
         self.last_root_reference = None
         self.session_id = secrets.randbits(64)
@@ -296,6 +299,23 @@ class VisionWorker:
             if feature is None:
                 if not finalize:
                     pending.clear()
+                    self._missing_frames = getattr(self, "_missing_frames", 0) + 1
+                    self.detection_misses = getattr(self, "detection_misses", 0) + 1
+                    source_time = frame.source_time if frame.source_time is not None else frame.index / 30.0
+                    index = int(np.ceil(source_time * 30 - 1e-6))
+                    if self._missing_frames < self.PERSON_LOSS_FRAMES:
+                        cached = self._last_valid_reference
+                        if cached is not None and index > self.last_emitted:
+                            sample, value, root = cached
+                            # Hold the complete last prediction. Do not run HMR,
+                            # advance the model history, or invent a new capture.
+                            held = replace(sample, index=index, sample_time=index / 30., held=True)
+                            if root is not None:
+                                self.last_root_reference = (index, root[1], root[2])
+                            self.last_emitted = index
+                            self.held_references = getattr(self, "held_references", 0) + 1
+                            yield [(held, value.copy(), False)]
+                        continue
                     if not self.person_loss_reported:
                         self.reset_stream()
                         self.resets += 1
@@ -309,6 +329,7 @@ class VisionWorker:
                 else:
                     pending.append(frame)
                 continue
+            self._missing_frames = 0
             self.person_loss_reported = False
             ready = [(old, self._visual_feature(old, self.last_box)) for old in pending]
             pending.clear()
@@ -316,6 +337,9 @@ class VisionWorker:
             for current, value in ready:
                 batch = self._consume(current, value)
                 if batch:
+                    if not finalize:
+                        sample, z, _ = batch[-1]
+                        self._last_valid_reference = (sample, z.copy(), self.last_root_reference)
                     yield batch
         if not finalize:
             return
@@ -398,11 +422,11 @@ class VisionWorker:
                                                source_frame_id=sample.source_frame_id,
                                                sample_time=sample.sample_time,
                                                produced_time=time.monotonic(),
-                                               person_lost=person_lost, **root_fields)
+                                               person_lost=person_lost, held=sample.held, **root_fields)
                         transmit(packet)
                         self.packets_sent += 1
                         sent_at = time.monotonic()
-                        if not person_lost and any(value is not None for _, value, _ in batch):
+                        if not person_lost and not sample.held and any(value is not None for _, value, _ in batch):
                             self.latent_packets_sent += 1
                             if self.first_send_time is None:
                                 self.first_send_time = sent_at
@@ -435,6 +459,9 @@ class VisionWorker:
                     "missing_samples_reused": self.gap_samples,
                     "samples_skipped": self.samples_skipped,
                     "stream_resets": self.resets,
+                    "person_loss_frames": self.PERSON_LOSS_FRAMES,
+                    "detection_misses": getattr(self, "detection_misses", 0),
+                    "held_references": getattr(self, "held_references", 0),
                     "latents_emitted": self.result_count,
                     "packets_sent": self.packets_sent,
                     "first_output_wait_s": (None if self.first_send_time is None else

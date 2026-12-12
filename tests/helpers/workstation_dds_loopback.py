@@ -264,6 +264,6 @@ def run(output, latent_variant="tcn"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
-    parser.add_argument("--latent-variant", choices=("tcn", "tram"), default="tcn")
+    parser.add_argument("--latent-variant", choices=("tcn", "tcn-gru"), default="tcn")
     arguments = parser.parse_args()
     run(arguments.output, arguments.latent_variant)

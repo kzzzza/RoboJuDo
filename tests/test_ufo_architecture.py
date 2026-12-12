@@ -12,13 +12,13 @@ from robojudo.video.backends import backend_type, vision_registry
 from robojudo.video.latent_packet import VARIANT_IDS, decode_packet, encode_packet
 
 
-@pytest.mark.parametrize("variant,number", [("tcn", 1), ("tcn-gru", 3), ("tram", 4)])
+@pytest.mark.parametrize("variant,number", [("tcn", 1), ("tcn-gru", 3)])
 def test_wire_ids_survive_retirement(variant, number):
     now = time.monotonic()
     packet = encode_packet(variant, 1, now, np.zeros(256, np.float32), produced_time=now)
     assert packet[:4] == b"RZ02" and packet[4] == number
     assert decode_packet(packet).variant == variant
-    for retired in (0, 2):
+    for retired in (0, 2, 4):
         old = packet[:4] + struct.pack("B", retired) + packet[5:]
         with pytest.raises(ValueError, match="header"):
             decode_packet(old)
@@ -36,7 +36,7 @@ def test_retired_public_interfaces_fail_and_v8_uses_native_composition():
             registry.get(name)
     with pytest.raises(NotImplementedError):
         ConfigManager("g1_ufo_video_camera_v7")
-    for retired in ("original", "mlp"):
+    for retired in ("original", "mlp", "tram"):
         with pytest.raises(ValueError):
             backend_type(retired)
 
@@ -51,6 +51,25 @@ def test_reference_capabilities_and_registry(variant):
             validate_reference(CONTROL_MODELS["v8"], variant)
     else:
         validate_reference(CONTROL_MODELS["v8"], variant)
+
+
+@pytest.mark.parametrize("script,arguments", [
+    ("run_ufo_camera_demo", ["--variant", "tram"]),
+    ("run_ufo_workstation_real", ["--net-if", "lo", "--variant", "tram"]),
+    ("run_ufo_video_source", ["--camera", "0", "--variant", "tram"]),
+    ("run_ufo_camera_demo", ["--tram-extrinsics", "auto-fixed"]),
+    ("run_pipeline", ["--latent-variant", "tram"]),
+    ("replay_ufo_latents", ["--latent-dir", "/tmp/unused", "--variant", "tram"]),
+    ("run_ufo_video_experiments", ["--variants", "tram"]),
+])
+def test_removed_tram_options_fail_before_launch(monkeypatch, script, arguments):
+    import sys
+    from test_workstation_cli import load_script
+    cli = load_script(script)
+    monkeypatch.setattr(sys, "argv", [script, *arguments])
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+    assert error.value.code == 2
 
 
 def test_cpu_override_new_name_wins_and_legacy_warns(monkeypatch, caplog):
@@ -104,4 +123,4 @@ def test_thin_entrypoint_works_without_pythonpath(tmp_path, script):
     result = subprocess.run([sys.executable, str(root / 'scripts' / script), '--help'],
                             cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    assert 'tcn-gru' in result.stdout and 'tram' in result.stdout
+    assert 'tcn-gru' in result.stdout and 'tram' not in result.stdout

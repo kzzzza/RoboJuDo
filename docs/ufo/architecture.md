@@ -2,12 +2,12 @@
 
 ## 原生接口与 Git 基线
 
-以 `70144b3` 的 Controller → Environment/Policy → Pipeline 架构为基准；保留 `03ce983` 的 M0、`26a3919` 的通用渲染、`5f3ba6c` 的工作站 DDS、`257a599` 的 AMO、`dcd782b` 的视觉加速。`40660ce` 同时加入 TCN-GRU 和 V7，因此逐项迁移共享代码，没有整体回退该提交。后续 V8/TRAM 工作区实现及修复一并保留。
+以 `70144b3` 的 Controller → Environment/Policy → Pipeline 架构为基准；保留 `03ce983` 的 M0、`26a3919` 的通用渲染、`5f3ba6c` 的工作站 DDS、`257a599` 的 AMO、`dcd782b` 的视觉加速。`40660ce` 同时加入 TCN-GRU 和 V7，因此逐项迁移共享代码，没有整体回退该提交。后续 V8 工作区实现及修复保留；TRAM 已于 2026-12-11 移除。
 
 `Environment.update/get_data → CtrlManager → PolicyWrapper.get_observation/get_pd_target → Environment.step → callbacks`。策略继续实现原生 `Policy`；`DoFAdapter` 按关节名称适配，不在脚本里重新排序。
 
 - `policy/`：M0 Actor/B、V8 冻结 Actor+yaw 动作残差、C_full4 heading-conditioned z 修正。配置分别在机器人专属 `config/g1/policy/`。
-- `pipeline/`：M0 保留 `RlPipeline`；AMO 直接基于 `Pipeline`；V8 继承 AMO 并管理标定/估计生命周期；C_full4 复用 V8 生命周期，覆盖模型身份门禁和 z 修正指标。`ufo_runtime` 只共享反馈与参考辅助方法，不拥有状态机。
+- `pipeline/`：M0 保留 `RlPipeline`；AMO 直接基于 `Pipeline`；V8 继承 AMO 并管理标定/估计生命周期；C_full4 复用 V8 生命周期，记录 z 修正指标。`ufo_runtime` 只共享反馈与参考辅助方法，不拥有状态机。
 - `estimation/`：独立样本、时钟、重采样和 V8 AHRS；不依赖视觉、控制模型或 DDS 发布器。
 - `environment/`：`SensorMujocoEnv` 提供异步原始传感，物理锁外执行渲染。真机 `raw_sensor_stream` 显式启用原始流。
 - `video/backends/`：原生 Registry 惰性加载后端适配器；`vision_source` 共用采集/预览，`stream_io` 共用发送资源。后端保留自身的时序、人物丢失及精度策略。
@@ -15,17 +15,17 @@
 
 ## 数据契约
 
-环境四元数为 xyzw；视觉 RZ03 根四元数为 wxyz。z 必须为有限 float32[256]，UFO 范数为 16。RZ02/RZ03 保持原格式、帧号、会话、采集/生成时间；TCN=1、TCN-GRU=3、TRAM=4，退休编号 0/2 拒绝解码，不重排。
+环境四元数为 xyzw；视觉 RZ03 根四元数为 wxyz。z 必须为有限 float32[256]，UFO 范数为 16。RZ02/RZ03 保持原格式、帧号、会话、采集/生成时间；TCN=1、TCN-GRU=3，退休编号 0/2/4 拒绝解码，不重排。标志位 4 表示实时漏检期间复用参考；保留原始 capture_time，produced_time 表示本次复用决定，消费者按此时间检查复用包时效。新发送端与接收端须一起更新；旧接收端会拒绝该新标志。
 
 M0 观测 721 维，历史按特征分组、新到旧排列，先读后写；动作乘 5 后裁剪，再按 effort/kp 缩放。V8 保留 721 维冻结 Actor、725 维残差与 200 Hz FP32 AHRS；只有成功发送的实际目标回写 V8 动作历史。此次不改动 M0 历史与实际限幅之间的既有关系。
 
-`VisionBackend.process(frames, finalize=False)` 产生 `VisionReference`；`reset()` 清理模型时序，`finish()` 完成有限输入，`close()` 释放后端持有资源。部署调用 `run()`，保留各 worker 已验证的完整文件/实时队列和 EOF 行为。相机与同帧外参通过 `Frame` 配对。
+`VisionBackend.process(frames, finalize=False)` 产生 `VisionReference`；`reset()` 清理模型时序，`finish()` 完成有限输入，`close()` 释放后端持有资源。部署调用 `run()`，保留各 worker 已验证的完整文件/实时队列和 EOF 行为。实时漏检宽限由共用 worker 实现，后端保留 `VisionReference.held`。
 
 ## 添加模型
 
-控制模型：实现 `Policy` 子类及类型配置，用 `policy_registry.add` 和 `@policy_registry.register` 注册；组合现有 Pipeline/环境/控制器配置，在 `deploy.models.CONTROL_MODELS` 添加默认视觉、所需参考字段和预检等选择信息。已有生命周期能满足需求时无需新增 Pipeline；新生命周期实现原生 Pipeline 接口。
+控制模型：实现 `Policy` 子类及类型配置，用 `policy_registry.add` 和 `@policy_registry.register` 注册；组合现有 Pipeline/环境/控制器配置，在 `deploy.models.CONTROL_MODELS` 添加默认视觉、所需参考字段、资产模块和传感时钟支持等选择信息。已有生命周期能满足需求时无需新增 Pipeline；新生命周期实现原生 Pipeline 接口。
 
-视觉模型：实现 `VisionBackend`，提供 `outputs`、构造、process/reset/close；通过 `verification_commands` 和 `runtime_imports` 声明加载前检查；在 `video.backends` 添加原生惰性注册和 CLI 名称映射。示例：
+视觉模型：实现 `VisionBackend`，提供 `outputs`、构造、process/reset/close；模型初始化时执行自身必要的加载与接口校验；在 `video.backends` 添加原生惰性注册和 CLI 名称映射。示例：
 
 ```python
 # backends/new_backend.py
@@ -43,7 +43,7 @@ VISION_BACKENDS["new-model"] = "NewBackend"
 
 ## 兼容与迁移
 
-有效 M0/V8 命令、配置名、模型路径、TRAM 标定参数保持兼容。M0 默认视觉现在统一为 TCN；V8 默认为 TCN-GRU。V7、Original、MLP 选择明确报错，不静默切换。
+有效 M0/V8/C_full4 的 TCN 系列命令、配置名和模型路径保持兼容。TRAM 前端及其专属参数、标定、缓冲实验入口已删除。M0 默认视觉现在统一为 TCN；V8 默认为 TCN-GRU。V7、Original、MLP 选择明确报错，不静默切换。
 
 | 旧内部接口 | 当前接口 |
 | --- | --- |
@@ -59,6 +59,6 @@ VISION_BACKENDS["new-model"] = "NewBackend"
 
 `UfoCFull4Policy` 与 `UfoV8Policy` 共同继承 `UfoHeadingPolicy`，共享观测历史、实际发送回写和 `YawAlignment`；各自加载并计算不同网络。C_full4 的 256 维修正作用于 z，V8 的 29 维残差作用于 Actor 输出，二者不能互换 checkpoint。
 
-配置分布于 `config/g1/policy/g1_ufo_c_full4_policy_cfg.py`、`config/g1/pipeline/g1_ufo_pipeline_cfg.py` 和组合文件 `g1_ufo_video_cfg.py`，复用原生注册表。`deploy.models.CONTROL_MODELS["c-full4"]` 声明默认 TCN-GRU、z/root 能力、配置后缀、资产加载模块和预检入口，两个部署脚本无需增加按版本判断的启动分支。
+配置分布于 `config/g1/policy/g1_ufo_c_full4_policy_cfg.py`、`config/g1/pipeline/g1_ufo_pipeline_cfg.py` 和组合文件 `g1_ufo_video_cfg.py`，复用原生注册表。`deploy.models.CONTROL_MODELS["c-full4"]` 声明默认 TCN-GRU、z/root 能力、配置后缀、资产加载模块和传感时钟支持，两个部署脚本无需增加按版本判断的启动分支。
 
-`deploy.heading_preflight` 共用只读 AHRS/时钟/性能检查；`check_ufo_v8.py` 和 `check_ufo_c_full4.py` 分别选择对应模型。模型哈希、协议和门禁文件分离，合成检查不能生成真实机器人的准入。SSH 路径仍只支持原 M0，不扩展远程 yaw 传输。
+真机启动已移除独立只读预检、P99 性能准入与 readiness 文件校验。`--sensor-clock` 由工作站启动器直接传入 `run_pipeline.py` 并设置环境，不再从预检报告读取。`UFO_REAL_ROBOT_OK=1`、正常模型加载校验、A/Y/B 标定与运行时反馈/估计检查保留。SSH 路径仍只支持原 M0，不扩展远程 yaw 传输。

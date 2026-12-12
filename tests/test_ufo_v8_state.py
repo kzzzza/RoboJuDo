@@ -62,19 +62,16 @@ def pipeline(monkeypatch, request):
         pytest.skip("Install V8 package")
     from robojudo.deploy.models import CONTROL_MODELS
     from robojudo.pipeline import pipeline_registry
-    import importlib
     model = CONTROL_MODELS[request.param]
     if request.param == "c-full4" and not model.assets().DEFAULT_POLICY.exists():
         pytest.skip("Install C_full4 package")
     cfg = ConfigManager("g1_ufo_video_real_workstation" + model.config_suffix).get_cfg()
     pipeline_class = pipeline_registry.get(cfg.pipeline_type)
-    gate_module = importlib.import_module(pipeline_class.__module__)
     cfg.env.unitree.net_if = "lo"
     cfg.auto_debug_mode = False
     clock = Clock()
     controls = RootControls(clock)
     monkeypatch.setenv("UFO_REAL_ROBOT_OK", "1")
-    monkeypatch.setattr(gate_module, "check_real_gate", lambda *a, **k: "tick")
     monkeypatch.setattr(module, "EstimatorProcess", Sensors)
     monkeypatch.setattr(robojudo.environment, "UnitreeG1DdsEnv", Env)
     monkeypatch.setattr(base, "CtrlManager", lambda *a, **k: controls)
@@ -100,6 +97,29 @@ def tracking(p):
     cycle(p)
     run_for(p, 0.52)
     assert p.real_state == "TRACKING"
+
+
+def test_explicit_held_reference_continues_tracking_then_loss_returns_to_amo(pipeline, monkeypatch):
+    p = pipeline
+    tracking(p)
+    original = p.test_controls.get_ctrl_data
+    count = [0]
+
+    def held_controls(data):
+        ctrl = original(data)
+        count[0] += 1
+        ctrl.LatentCtrl.update(held=True, capture_time=p.test_clock() - 1., produced_time=p.test_clock())
+        if count[0] == 10:
+            ctrl.LatentCtrl.update(held=False, valid=False, person_lost=True)
+        return ctrl
+
+    monkeypatch.setattr(p.test_controls, "get_ctrl_data", held_controls)
+    for _ in range(9):
+        cycle(p)
+        assert p.real_state == "TRACKING" and not p._fault_stop
+        assert p.video_metrics[-1]["held"]
+    cycle(p)
+    assert p.real_state == "TO_AMO" and not p._fault_stop
 
 
 def test_startup_and_a_before_y_no_policy_takeover(pipeline):

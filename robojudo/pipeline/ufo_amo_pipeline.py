@@ -7,6 +7,8 @@ from collections import Counter, deque
 
 import numpy as np
 
+from robojudo.video.latent_packet import reference_time
+
 import robojudo.environment
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.config.g1.env.g1_ufo_m0_env_cfg import G1UfoM0RealEnvCfg
@@ -222,7 +224,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
                          for key, value in axes.items()}
 
     def _valid_source(self, source):
-        captured = source.get("capture_time")
+        captured = reference_time(source)
         return (source.get("valid", False) and not source.get("person_lost", False)
                 and not source.get("ended", False) and captured is not None
                 and 0 <= self._clock() - captured <= 5.0)
@@ -278,7 +280,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
                          capture_to_pd_s=now - source["capture_time"],
                          produce_to_pd_s=None if source.get("produced_time") is None else now - source["produced_time"],
                          source_frame_id=source.get("source_frame_id"), session_id=source.get("session_id"),
-                         sample_time_s=source.get("sample_time"))
+                         sample_time_s=source.get("sample_time"), held=source.get("held", False))
         self.env.set_gains(kp, kd)
         if not self._real_mode:
             target = self.guard.filter(target, self.env.dof_pos)

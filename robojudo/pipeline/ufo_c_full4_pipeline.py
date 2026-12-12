@@ -3,8 +3,7 @@
 import numpy as np
 
 from robojudo.pipeline import pipeline_registry
-from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline, check_real_gate
-from robojudo.video.c_full4_assets import PROTOCOL, policy_identity
+from robojudo.pipeline.ufo_v8_pipeline import UfoV8Pipeline
 
 
 @pipeline_registry.register
@@ -12,8 +11,6 @@ class UfoCFull4Pipeline(UfoV8Pipeline):
     version_label = "C_full4"
     policy_version = "c-full4"
 
-    def _check_real_gate(self, cfg):
-        cfg.env.sensor_clock = check_real_gate(cfg, identity_fn=policy_identity, protocol=PROTOCOL)
 
     def _send(self, target, mode, ctrl=None, blend=False):
         self._send_estimated(target, mode, ctrl, blend)

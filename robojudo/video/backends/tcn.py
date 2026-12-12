@@ -9,11 +9,6 @@ class TcnBackend(VisionBackend):
     supports_fast_camera = True
     variant = "tcn"
 
-    @classmethod
-    def verification_commands(cls, python, packages):
-        names = ["original"] + (["tcn"] if cls.variant == "tcn" else [])
-        return [[python, str(Path(packages) / f"{name}_pipeline/pipeline.py"), "--verify"] for name in names]
-
     def __init__(self, options):
         fast = options.vision_profile == "low-latency" or (
             options.vision_profile == "auto" and options.camera is not None
@@ -39,7 +34,7 @@ class TcnBackend(VisionBackend):
                 root = self.worker.last_root_reference
                 p, q = (root[1], root[2]) if root is not None and root[0] == sample.index else (None, None)
                 yield VisionReference(sample.index, sample.source_frame_id, sample.sample_time,
-                                      sample.captured_at, z, eof, p, q)
+                                      sample.captured_at, z, eof, p, q, sample.held)
 
 
 @vision_registry.register

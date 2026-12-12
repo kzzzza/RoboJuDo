@@ -63,10 +63,11 @@ class StreamingTests(unittest.TestCase):
         worker.resets = 0
         worker.reset_stream()
         worker._feature = lambda frame, **_: None
-        frames = [Frame(i, None, time.monotonic(), i / 30) for i in range(3)]
+        frames = [Frame(i, None, time.monotonic(), i / 30) for i in range(12)]
         batches = list(worker.process(frames, finalize=False))
         self.assertEqual(len(batches), 1)
         self.assertIsNone(batches[0][0][1])
+        self.assertEqual(batches[0][0][0].index, 9)
         self.assertEqual(worker.resets, 1)
         self.assertEqual(len(worker.samples), 0)
 

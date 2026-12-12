@@ -14,19 +14,12 @@ class VisionReference:
     eof: bool = False
     root_position: np.ndarray | None = None
     root_quaternion: np.ndarray | None = None  # wxyz in RZ03, not env xyzw
+    held: bool = False
 
 
 class VisionBackend(ABC):
     outputs = frozenset({"z"})
-    requires_calibration = False
     supports_fast_camera = False
-    runtime_imports = ("torch", "torchvision", "cv2", "timm", "av", "ultralytics", "lap")
-
-    @classmethod
-    def verification_commands(cls, python, packages):
-        """Additional vendor checks before the common backend load/warmup."""
-        return []
-
     def run(self, **kwargs):
         # Workers retain their tested file/live timing, loss and EOF semantics.
         return self.worker.run(**kwargs)

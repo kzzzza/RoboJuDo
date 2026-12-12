@@ -12,7 +12,6 @@ class Frame:
     rgb: object
     captured_at: float  # monotonic clock shared with the local control process
     source_time: float | None = None  # seconds on the source timeline
-    camera_pose: object | None = None  # immutable pose measured for this RGB capture
 
 
 class LatestFrameSource:
@@ -132,6 +131,8 @@ def camera_frames(device: int = 0, *, backend: str = "opencv", rotation: int = 0
     else:
         raise ValueError(f"Unknown camera backend: {backend}")
 
+    from .sim_recording import CameraPublisher
+    recording = CameraPublisher.from_environment()
     try:
         index = 0
         first_time = None
@@ -142,10 +143,16 @@ def camera_frames(device: int = 0, *, backend: str = "opencv", rotation: int = 0
                                       270: cv2.ROTATE_90_COUNTERCLOCKWISE}[rotation])
             if first_time is None:
                 first_time = captured_at
+            if recording is not None:
+                recording.offer(rgb, captured_at)
             yield Frame(index, rgb, captured_at, captured_at - first_time)
             index += 1
     finally:
-        close()
+        try:
+            close()
+        finally:
+            if recording is not None:
+                recording.close()
 
 
 class CameraPreview:

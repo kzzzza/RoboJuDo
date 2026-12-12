@@ -74,12 +74,12 @@ class FastTimelineTests(unittest.TestCase):
 
     def test_person_loss_clears_gpu_state_and_recovery_requires_fresh_window(self):
         worker = bare_worker(window=4)
-        worker._feature = lambda value, **kwargs: None if value.index in (4, 5) else torch.ones(1024)
-        batches = list(worker.process([frame(i) for i in range(10)], finalize=False))
-        self.assertEqual([batch[-1][0].index for batch in batches], [3, 4, 9])
-        self.assertIsNone(batches[1][0][1])
+        worker._feature = lambda value, **kwargs: None if 4 <= value.index <= 13 else torch.ones(1024)
+        batches = list(worker.process([frame(i) for i in range(18)], finalize=False))
+        self.assertEqual([batch[-1][0].index for batch in batches], list(range(3, 14)) + [17])
+        self.assertIsNone(batches[-2][0][1])
         self.assertEqual(worker.resets, 1)
-        self.assertEqual([value.index for value in worker.samples], [6, 7, 8, 9])
+        self.assertEqual([value.index for value in worker.samples], [14, 15, 16, 17])
 
     def test_empty_detection_never_runs_crop_or_reuses_box(self):
         worker = bare_worker()

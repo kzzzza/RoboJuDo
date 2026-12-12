@@ -6,9 +6,8 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments, tram_options
+from robojudo.deploy.options import add_vision_arguments
 from robojudo.video.latent_packet import VARIANTS
-from robojudo.video.backends import backend_type
 from robojudo.deploy.models import CONTROL_MODELS, select_control
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,13 +15,6 @@ CONFIG = "g1_ufo_video_real_workstation"
 
 
 from robojudo.deploy.processes import stop_process as stop
-
-
-def checked(command, log, environment):
-    with log.open("a") as output:
-        result = subprocess.run(command, cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT)
-    if result.returncode:
-        raise RuntimeError(f"Preflight failed ({result.returncode}):\n{log.read_text(errors='replace')[-4000:]}")
 
 
 def main():
@@ -45,10 +37,9 @@ def main():
     args = parser.parse_args()
     model = select_control(args, parser)
     advanced = model.requires_amo
-    tram_flags = tram_options(args, parser, ROOT)
     config = CONFIG + (model.config_suffix or ("_amo" if args.with_amo else ""))
     if os.environ.get("UFO_REAL_ROBOT_OK") != "1":
-        parser.error("Real control requires UFO_REAL_ROBOT_OK=1; use check_ufo_m0_real.py for read-only checks")
+        parser.error("Real control requires UFO_REAL_ROBOT_OK=1")
     if args.no_preview and args.show_detection_box:
         parser.error("--show-detection-box requires the RGB preview")
     if not args.no_preview and not os.environ.get("DISPLAY"):
@@ -77,7 +68,6 @@ def main():
     if advanced:
         environment["OPENBLAS_NUM_THREADS"] = "1"
     socket_path = Path(f"/tmp/robojudo_workstation_{os.getpid()}.sock")
-    preflight_log = output / "preflight.log"
     control_log = output / "control.log"
     vision_log = output / "vision.log"
     control = vision = None
@@ -86,38 +76,6 @@ def main():
               "sensor_clock": args.sensor_clock,
               "status": "starting", "robot_models_deployed": False}
     try:
-        # Verify all required files/dependencies before releasing built-in motion control.
-        backend = backend_type(args.variant)
-        for command in backend.verification_commands(vision_python, packages):
-            checked(command, preflight_log, environment)
-        checked([vision_python, "-c", "import " + ", ".join(backend.runtime_imports) + "; "
-                 + ("assert torch.cuda.is_available(), 'CUDA unavailable'" if args.device.startswith("cuda") else "")],
-                preflight_log, environment)
-        vision_check = [vision_python, str(ROOT / "scripts/run_ufo_video_source.py"),
-                 "--camera", str(args.camera), "--camera-backend", args.camera_backend,
-                 "--camera-rotate", str(args.camera_rotate), "--variant", args.variant, "--packages", str(packages),
-                 "--device", args.device, "--vision-profile", args.vision_profile,
-                 "--hmr-backend", args.hmr_backend, "--detector-backend", args.detector_backend,
-                 "--accel-dir", str(ROOT / args.accel_dir), "--check-runtime", *tram_flags]
-        if advanced and args.variant == "tram":
-            vision_check.append("--emit-root")
-        checked(vision_check, preflight_log, environment)
-        if advanced:
-            preflight = [control_python, str(ROOT / "scripts" / model.preflight),
-                         "--net-if", args.net_if, "--read-only"]
-            if model.supports_policy_path:
-                preflight += ["--output", str(output / f"{args.policy_version}-preflight.json")]
-            if args.policy_path is not None:
-                preflight += ["--policy-path", args.policy_path]
-            if args.sensor_clock != "tick":
-                preflight += ["--sensor-clock", args.sensor_clock]
-            if args.variant == "tram":
-                preflight += ["--latent-variant", args.variant]
-            checked(preflight, preflight_log, environment)
-        else:
-            checked([control_python, str(ROOT / "scripts" / model.preflight), "--config", config,
-                     "--net-if", args.net_if, "--latent-variant", args.variant, "--read-only"],
-                    preflight_log, environment)
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
             command = [vision_python, str(ROOT / "scripts/run_ufo_video_source.py"),
                        "--camera", str(args.camera), "--camera-backend", args.camera_backend,
@@ -126,7 +84,7 @@ def main():
             command += ["--camera-rotate", str(args.camera_rotate),
                         "--vision-profile", args.vision_profile, "--hmr-backend", args.hmr_backend,
                         "--detector-backend", args.detector_backend,
-                        "--accel-dir", str(ROOT / args.accel_dir), *tram_flags]
+                        "--accel-dir", str(ROOT / args.accel_dir)]
             if advanced:
                 command.append("--emit-root")
             if not args.no_preview:
@@ -146,6 +104,8 @@ def main():
             control_command = [control_python, str(ROOT / "scripts/run_pipeline.py"), "-c", config,
                                "--net-if", args.net_if, "--latent-variant", args.variant,
                                "--latent-socket", str(socket_path), "--metrics-json", str(output / "control_metrics.json")]
+            if model.supports_sensor_clock:
+                control_command += ["--sensor-clock", args.sensor_clock]
             if args.policy_path is not None:
                 control_command += ["--policy-path", args.policy_path]
             control = subprocess.Popen(control_command,

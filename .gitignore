@@ -132,6 +132,7 @@ profile_output*
 assets/motions
 /assets/models/g1/ufo_m0/*.onnx
 /recordings/
+/output/record/
 .gr1t2.jpg
 logs
 MUJOCO_LOG.TXT

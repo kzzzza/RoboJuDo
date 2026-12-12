@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments, tram_options
+from robojudo.deploy.options import add_vision_arguments
 from robojudo.video.latent_packet import VARIANTS
 from robojudo.deploy.models import CONTROL_MODELS, select_control
 
@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--vision-python", default=".venv-video/bin/python")
     parser.add_argument("--output", default=".local/camera_demo")
     parser.add_argument("--max-steps", type=int, help="Optional finite MuJoCo run for diagnosis")
+    parser.add_argument("--record", action="store_true", help="Save stacked RGB/simulation MP4 under output/record")
     parser.add_argument("--no-preview", action="store_true", help="Run without the camera window for diagnosis")
     parser.add_argument("--show-detection-box", action="store_true",
                         help="Draw the selected person detector box in Camera RGB")
@@ -42,7 +43,6 @@ def main():
     model = select_control(args, parser)
     advanced = model.requires_amo
     root = Path(__file__).resolve().parents[2]
-    tram_flags = tram_options(args, parser, root)
     if args.show_detection_box and args.no_preview:
         parser.error("--show-detection-box requires the camera preview")
 
@@ -73,7 +73,6 @@ def main():
                   "--detector-backend", args.detector_backend,
                   "--accel-dir", str(root / args.accel_dir),
                   "--metrics-json", str(vision_metrics)]
-    vision_cmd += tram_flags
     if advanced:
         vision_cmd.append("--emit-root")
         vision_cmd += ["--ready-file",str(output/"vision-ready.json")]
@@ -82,12 +81,16 @@ def main():
     if args.show_detection_box:
         vision_cmd.append("--show-detection-box")
 
-    control = vision = None
+    control = vision = recording = None
     environment=os.environ.copy()
     environment["PYTHONPATH"] = str(root) + os.pathsep + environment.get("PYTHONPATH", "")
     if advanced:
         environment.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1",PYTHONDONTWRITEBYTECODE="1")
     try:
+        if args.record:
+            from robojudo.video.sim_recording import RecordingSession
+            recording = RecordingSession(args.policy_version, args.variant, python=root / args.control_python)
+            environment.update(recording.environment)
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
             if advanced:
                 vision=subprocess.Popen(vision_cmd,cwd=root,env=environment,stdout=vision_file,
@@ -119,6 +122,8 @@ def main():
                       "Use --policy-version v8 for A -> Y -> B.", flush=True)
             print(f"Logs: {output}", flush=True)
             while True:
+                if recording is not None:
+                    recording.check()
                 if vision.poll() is not None:
                     if vision.returncode:
                         raise RuntimeError(f"Vision exited ({vision.returncode}):\n{_last_lines(vision_log)}")
@@ -133,8 +138,14 @@ def main():
     except KeyboardInterrupt:
         print("Stopping camera demo", flush=True)
     finally:
-        _stop(vision)
-        _stop(control)
+        try:
+            _stop(vision)
+        finally:
+            try:
+                _stop(control)
+            finally:
+                if recording is not None:
+                    recording.close()
         socket_path.unlink(missing_ok=True)
         if control_metrics.exists():
             metrics = json.loads(control_metrics.read_text())

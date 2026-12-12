@@ -74,6 +74,13 @@ class LatentCtrlTests(unittest.TestCase):
             recovered = ctrl.get_data()
             self.assertFalse(recovered["person_lost"])
             self.assertTrue(recovered["valid"])
+            captured = time.monotonic() - 1.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                sender.sendto(encode_packet("tcn-gru", 1, captured, z, session_id=100, held=True), path)
+            held = ctrl.get_data()
+            self.assertTrue(held["valid"] and held["held"])
+            self.assertEqual(held["capture_time"], captured)
+            np.testing.assert_array_equal(held["z"], z)
             time.sleep(0.03)
             self.assertFalse(ctrl.get_data()["valid"])
             ctrl.shutdown()

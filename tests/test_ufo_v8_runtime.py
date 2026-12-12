@@ -1,6 +1,5 @@
 """Real TCN-GRU -> atomic local transport -> V8 inference, without camera/DDS."""
 
-import json
 import os
 import socket
 import tempfile
@@ -15,11 +14,10 @@ from scipy.spatial.transform import Rotation
 from robojudo.config.config_manager import ConfigManager
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
 from robojudo.controller.latent_ctrl import LatentCtrl
-from robojudo.pipeline.ufo_v8_pipeline import check_real_gate
 from robojudo.policy.ufo_v8_policy import UfoV8Policy, heading
 from robojudo.video.latent_packet import ROOT_PACKET_BYTES, decode_packet, encode_packet
 from robojudo.video.model_assets import TCN_GRU_DIR, load_root_head
-from robojudo.video.v8_assets import V8_DIR, policy_identity
+from robojudo.video.v8_assets import V8_DIR
 
 torch.set_num_threads(1)
 V8_ASSETS = pytest.mark.skipif(not (V8_DIR / "models/C64.pt").exists(), reason="Install verified V8 assets")
@@ -164,82 +162,6 @@ def test_real_root_head_chunks_reach_v8_as_atomic_same_frame_z_and_yaw(short_soc
     finally:
         controller.shutdown()
     assert not Path(path).exists()
-
-
-@pytest.fixture
-def real_gate(tmp_path, monkeypatch):
-    if not (V8_DIR / "models/C64.pt").exists():
-        pytest.skip("Install verified V8 assets")
-    # The readiness check must remain a pure file/identity check. Fail before
-    # reader or environment creation can reach any real DDS SDK publisher.
-    from robojudo.environment.unitree_g1_dds_env import UnitreeG1DdsEnv
-    from robojudo.environment.utils.g1_dds import G1StateReader
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("Readiness gate attempted to initialize robot DDS")
-
-    monkeypatch.setattr(UnitreeG1DdsEnv, "__init__", forbidden)
-    monkeypatch.setattr(G1StateReader, "__init__", forbidden)
-    cfg = ConfigManager("g1_ufo_video_real_workstation_v8").get_cfg()
-    cfg.env.unitree.net_if = "enp8s0"
-    cfg.real_readiness_file = str(tmp_path / "readiness.json")
-    gate = dict(
-        passed=True,
-        mode="read-only",
-        hardware={"native_hz": 500, "samples": 2000},
-        protocol="ufo_v8_heading_v1",
-        net_if="enp8s0",
-        policy_identity=policy_identity(cfg.policy.model_dir, cfg.policy.policy_path),
-        checked_at=time.time(),
-    )
-    return cfg, gate
-
-
-def write_gate(cfg, gate):
-    Path(cfg.real_readiness_file).write_text(json.dumps(gate))
-
-
-def test_v8_read_only_gate_accepts_matching_fresh_policy_without_dds(real_gate):
-    cfg, gate = real_gate
-    write_gate(cfg, gate)
-    assert check_real_gate(cfg) == "tick"
-
-
-def test_v8_source_clock_requires_verified_bootstrap(real_gate):
-    cfg, gate = real_gate
-    gate["hardware"].update(sensor_clock="dds-source", continuous_samples=True)
-    write_gate(cfg, gate)
-    with pytest.raises(ValueError, match="verified sensor clock"):
-        check_real_gate(cfg)
-    gate["hardware"]["source_clock_verified"] = True
-    write_gate(cfg, gate)
-    assert check_real_gate(cfg) == "dds-source"
-
-
-@pytest.mark.parametrize(
-    "case", ["v7", "not-read-only", "wrong-policy", "wrong-interface", "expired", "future", "failed", "no-hardware"]
-)
-def test_v8_read_only_gate_rejects_incompatible_or_stale_results(real_gate, case):
-    cfg, gate = real_gate
-    if case == "v7":
-        gate["protocol"] = "ufo_v7_proprio_v1"
-    elif case == "not-read-only":
-        gate["mode"] = "synthetic"
-    elif case == "wrong-policy":
-        gate["policy_identity"]["policy_sha256"] = "0" * 64
-    elif case == "wrong-interface":
-        gate["net_if"] = "wlan0"
-    elif case == "expired":
-        gate["checked_at"] = time.time() - 3601
-    elif case == "future":
-        gate["checked_at"] = time.time() + 30
-    elif case == "failed":
-        gate["passed"] = False
-    else:
-        gate["hardware"] = None
-    write_gate(cfg, gate)
-    with pytest.raises(ValueError, match="read-only readiness gate"):
-        check_real_gate(cfg)
 
 
 @V8_ASSETS

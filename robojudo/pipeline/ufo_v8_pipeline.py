@@ -2,50 +2,23 @@
 
 import gc
 import torch
-import json
 import logging
 import os
 import time
-from pathlib import Path
 
 import numpy as np
 
-from robojudo.environment.utils.g1_dds import DDS_SOURCE_CLOCK
+from robojudo.video.latent_packet import reference_time
+
 from robojudo.pipeline import pipeline_registry
 from robojudo.pipeline.ufo_amo_pipeline import AXES, UfoAmoPipeline
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.estimation.sensor_stream import DeviceTickClock, SensorSample
 from robojudo.video.cpu_affinity import pin_cpu
-from robojudo.video.v8_assets import actor_worker_cpu, policy_identity
+from robojudo.video.v8_assets import actor_worker_cpu
 from robojudo.estimation.v8_sensor import EstimatorProcess
 
 logger = logging.getLogger(__name__)
-
-
-def check_real_gate(cfg, *, identity_fn=None, protocol="ufo_v8_heading_v1"):
-    try:
-        gate = json.loads(Path(cfg.real_readiness_file).read_text())
-    except (OSError, ValueError) as exc:
-        raise ValueError("Heading policy needs its successful read-only preflight before real startup") from exc
-    identity = (identity_fn or policy_identity)(cfg.policy.model_dir, cfg.policy.policy_path)
-    if (
-        not gate.get("passed")
-        or gate.get("mode") != "read-only"
-        or not gate.get("hardware")
-        or gate.get("protocol") != protocol
-        or gate.get("net_if") != cfg.env.unitree.net_if
-        or gate.get("policy_identity") != identity
-        or not 0 <= time.time() - gate.get("checked_at", 0) <= 3600
-    ):
-        raise ValueError("Heading policy read-only readiness gate is stale or does not match the selected policy/interface")
-    hardware = gate["hardware"]
-    sensor_clock = hardware.get("sensor_clock", "tick")
-    if sensor_clock not in ("tick", DDS_SOURCE_CLOCK) or (
-        sensor_clock == DDS_SOURCE_CLOCK
-        and (hardware.get("source_clock_verified") is not True or hardware.get("continuous_samples") is not True)
-    ):
-        raise ValueError("Heading policy readiness gate lacks a verified sensor clock")
-    return sensor_clock
 
 
 @pipeline_registry.register
@@ -61,10 +34,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
             )
         self._initialize_runtime(cfg, clock=clock)
 
-    def _check_real_gate(self, cfg):
-        sensor_clock = check_real_gate(cfg)
-        if sensor_clock is not None:
-            cfg.env.sensor_clock = sensor_clock
 
     def _create_estimator(self, cfg):
         return EstimatorProcess(
@@ -78,7 +47,7 @@ class UfoV8Pipeline(UfoAmoPipeline):
     def _valid_source(self, source):
         if not UfoAmoPipeline._valid_source(self, source):
             return False
-        if self._clock() - source["capture_time"] > self.cfg.visual_timeout_s or source.get("root_quaternion") is None:
+        if self._clock() - reference_time(source) > self.cfg.visual_timeout_s or source.get("root_quaternion") is None:
             return False
         if (
             self.real_state in ("SETTLING", "CALIBRATING")
@@ -135,8 +104,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
 
 
     def _initialize_runtime(self, cfg, *, clock=None):
-        if not cfg.env.is_sim:
-            self._check_real_gate(cfg)  # BEFORE any motion-mode release or publisher creation
         self._cpu_affinity = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else None
         self._control_cpu = pin_cpu("control")
         self._gc_enabled = gc.isenabled()
@@ -179,7 +146,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
             raise
 
 
-
     def _real_sensor(self, snapshot):
         if self._sensor_error is not None:
             return
@@ -198,7 +164,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
             # Estimation failure latches control, while still allowing a fresh
             # measured-position hold through the healthy telemetry reader.
             self._sensor_error = str(exc)
-
 
 
     def _sim_sensor(self, data):
@@ -222,12 +187,10 @@ class UfoV8Pipeline(UfoAmoPipeline):
             self._sensor_error = str(exc)
 
 
-
     def _begin_amo(self, reason, data):
         self._observing = False
         self.policy.policy.alignment = None
         super()._begin_amo(reason, data)
-
 
 
     def _stop(self, reason, fault):
@@ -238,7 +201,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
             # The explicit suspension fixture represents an operator hoisting
             # the stopped simulator back upright before A. No real behavior changes.
             self._sim_anchor = self._sim_stand_anchor.copy()
-
 
 
     def _send_estimated(self, target, mode, ctrl=None, blend=False):
@@ -270,12 +232,10 @@ class UfoV8Pipeline(UfoAmoPipeline):
             )
 
 
-
     def _hold(self):
         super()._hold()
         if self._has_actuated:
             self.policy.policy.record_applied(self._last_q[self._sensor_indices])
-
 
 
     def _advance_calibrated(self, data, ctrl, buttons, axes):
@@ -333,7 +293,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
         super()._advance(data, ctrl, buttons, axes)
 
 
-
     def step(self, dry_run=False):
         buttons = self._previous_buttons.copy()
         self._feedback_valid_cycle = False
@@ -385,7 +344,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
                 self.ctrl_manager.post_step_callback({"COMMANDS": []})
 
 
-
     def safe_stop(self):
         try:
             super().safe_stop()
@@ -402,7 +360,6 @@ class UfoV8Pipeline(UfoAmoPipeline):
                     os.sched_setaffinity(0, self._cpu_affinity)
                 if self._gc_enabled:
                     gc.enable()
-
 
 
     def _estimator_metrics(self):

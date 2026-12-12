@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments, tram_options
+from robojudo.deploy.options import add_vision_arguments
 from robojudo.video.latent_packet import VARIANTS
 from robojudo.video.backends import backend_type
 
@@ -37,8 +37,7 @@ def main():
         parser.error("--show-detection-box requires --camera and --show-camera")
     if args.emit_root and (not {"root_position", "root_quaternion"}.issubset(backend_type(args.variant).outputs)
                            or args.ssh_target):
-        parser.error("--emit-root requires tcn-gru or tram and a local socket")
-    tram_options(args, parser, Path(__file__).resolve().parents[2])
+        parser.error("--emit-root requires tcn-gru and a local socket")
     if args.ssh_target and args.ssh_target.startswith("-"):
         parser.error("--ssh-target must be a host or user@host")
     if not 1 <= args.tcp_port <= 65535:

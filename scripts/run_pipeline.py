@@ -27,7 +27,7 @@ def parse_args():
     parser.add_argument("--record-video", default=None, metavar="PATH", help="Record a headless MP4")
     parser.add_argument("--video-content", choices=("actual", "comparison"), default="actual")
     parser.add_argument("--latent-dir", help="Directory with z.npy and timestamps.npy for a video-file config")
-    parser.add_argument("--latent-variant", choices=("tcn", "tcn-gru", "tram"), default=None)
+    parser.add_argument("--latent-variant", choices=("tcn", "tcn-gru"), default=None)
     parser.add_argument("--latent-socket", default="/tmp/robojudo_ufo_latent.sock")
     parser.add_argument("--latent-port", type=int, default=5541,
                         help="Jetson loopback TCP port for SSH-forwarded video z")
@@ -37,6 +37,8 @@ def parse_args():
     parser.add_argument(
         "--policy-path", help="Heading .pt checkpoint (V8 or C_full4); preserve the configured default when omitted"
     )
+    parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default=None,
+                        help="Raw sensor clock for heading-policy real environments")
     args = parser.parse_args()
     if args.record_video and args.show_reference:
         parser.error("--record-video is headless; use --video-content comparison for the reference")
@@ -95,6 +97,8 @@ def main():
     logger.info(f"Using pipeline: {pipeline_type} -> {pipeline_class}")
 
     pipeline = pipeline_class(cfg=cfg)
+    from robojudo.video.sim_recording import SimulationPublisher
+    recording = SimulationPublisher.from_environment(pipeline.env)
     cycle_times = deque(maxlen=4096)
     started_at = time.monotonic()
     cycle_count = 0
@@ -111,6 +115,8 @@ def main():
         while args.max_steps is None or pipeline.timestep < args.max_steps:
             time_start = time.monotonic()
             pipeline.step()
+            if recording is not None:
+                recording.publish(getattr(pipeline, "real_state", "RUNNING"))
             time_end = time.monotonic()
             time_diff = time_end - time_start
             cycle_times.append(time_diff)
@@ -133,6 +139,8 @@ def main():
     except KeyboardInterrupt:
         logger.info("Interrupted; finalizing simulation outputs")
     finally:
+        if recording is not None:
+            recording.close()
         stop_before_report = getattr(pipeline, "stop_before_report", False)
         try:
             if stop_before_report:

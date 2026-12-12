@@ -3,7 +3,6 @@
 import importlib.util
 import json
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -156,47 +155,16 @@ def test_nan_output_rejected_and_action_is_clipped_once():
         policy.get_action(obs)
 
 
-@ASSETS
-def test_real_gate_is_model_specific_and_uses_verified_clock(tmp_path):
-    cfg = config(real=True)
-    assert cfg.real_readiness_file.endswith("ufo_c_full4/real_readiness.json")
-    cfg.real_readiness_file = str(tmp_path / "gate.json")
-    gate = dict(
-        passed=True,
-        mode="read-only",
-        protocol=assets.PROTOCOL,
-        net_if=cfg.env.unitree.net_if,
-        policy_identity=assets.policy_identity(),
-        checked_at=time.time(),
-        hardware=dict(sensor_clock="dds-source", source_clock_verified=True, continuous_samples=True),
-    )
-    instance = UfoCFull4Pipeline.__new__(UfoCFull4Pipeline)
-    Path(cfg.real_readiness_file).write_text(json.dumps(gate))
-    instance._check_real_gate(cfg)
-    assert cfg.env.sensor_clock == "dds-source"
-    for key, value in [
-        ("protocol", "ufo_v8_heading_v1"),
-        ("policy_identity", {}),
-        ("checked_at", 0),
-        ("mode", "synthetic"),
-    ]:
-        Path(cfg.real_readiness_file).write_text(json.dumps({**gate, key: value}))
-        with pytest.raises(ValueError):
-            instance._check_real_gate(cfg)
-
-
 @pytest.mark.parametrize("real", [False, True])
-@pytest.mark.parametrize("variant", ["tcn-gru", "tram"])
+@pytest.mark.parametrize("variant", ["tcn-gru"])
 def test_launchers_route_c_full4_and_same_frame_root(monkeypatch, tmp_path, real, variant):
     cli = load_script("run_ufo_workstation_real" if real else "run_ufo_camera_demo")
     args = ["runner", "--policy-version", "c-full4", "--variant", variant, "--no-preview", "--output", str(tmp_path)]
     if real:
         args += ["--net-if", "lo", "--sensor-clock", "dds-source"]
-    if variant == "tram":
-        args += ["--tram-extrinsics", "auto-fixed"]
     monkeypatch.setattr(sys, "argv", args)
     monkeypatch.setenv("UFO_REAL_ROBOT_OK", "1")
-    commands, checks = [], []
+    commands = []
 
     def spawn(command, **kwargs):
         commands.append(command)
@@ -208,7 +176,7 @@ def test_launchers_route_c_full4_and_same_frame_root(monkeypatch, tmp_path, real
 
     monkeypatch.setattr(cli.subprocess, "Popen", spawn)
     if real:
-        monkeypatch.setattr(cli, "checked", lambda command, *_: checks.append(command))
+        monkeypatch.setattr(cli.subprocess, "run", lambda *_a, **_k: pytest.fail("Unexpected preflight subprocess"))
         monkeypatch.setattr(cli, "stop", lambda _: None)
     else:
         monkeypatch.setattr(cli, "_stop", lambda _: None)
@@ -218,9 +186,7 @@ def test_launchers_route_c_full4_and_same_frame_root(monkeypatch, tmp_path, real
     assert config(real).pipeline_type == "UfoCFull4Pipeline"
     assert ("g1_ufo_video_real_workstation_c_full4" if real else "g1_ufo_video_camera_c_full4") in commands[1]
     if real:
-        assert checks[-1][1].endswith("check_ufo_c_full4.py")
-        assert "--read-only" in checks[-1] and "dds-source" in checks[-1]
-        assert Path(checks[-1][checks[-1].index("--output") + 1]).name == "c-full4-preflight.json"
+        assert commands[1][commands[1].index("--sensor-clock") + 1] == "dds-source"
 
 
 def test_no_root_frontend_rejected_and_default_is_tcn_gru():
@@ -233,60 +199,8 @@ def test_no_root_frontend_rejected_and_default_is_tcn_gru():
     assert args.latent_variant == "tcn-gru"
 
 
-@pytest.mark.parametrize("passed", [False, True])
 @pytest.mark.parametrize("real", [False, True])
-def test_preflight_writes_only_c_full4_readonly_gate(monkeypatch, tmp_path, real, passed):
-    from robojudo.deploy import heading_preflight as cli
-
-    monkeypatch.setattr(assets, "MODEL_DIR", tmp_path)
-    other_gate = tmp_path / "v8_gate.json"
-    other_gate.write_text("unchanged")
-    monkeypatch.setattr(cli, "GATE_PATH", other_gate)
-    output = tmp_path / "result.json"
-    args = ["check", "--seconds", "5", "--output", str(output)]
-    if real:
-        args += ["--read-only", "--net-if", "lo"]
-    monkeypatch.setattr(sys, "argv", args)
-
-    def check(*args, **kwargs):
-        assert kwargs["policy_version"] == "c-full4"
-        return dict(
-            passed=passed,
-            protocol=assets.PROTOCOL,
-            mode="read-only" if real else "synthetic",
-            net_if="lo" if real else None,
-            hardware=dict(native_hz=1000, tick_unit_s=0.001, continuous_samples=True),
-        )
-
-    monkeypatch.setattr(cli, "run_checks", check)
-    with pytest.raises(SystemExit) as exited:
-        cli.main(policy_version="c-full4")
-    assert exited.value.code == (0 if passed else 1)
-    assert (tmp_path / "real_readiness.json").exists() == (real and passed)
-    assert other_gate.read_text() == "unchanged"
-
-
-def test_c_full4_preflight_retries_its_own_timing_error(monkeypatch):
-    from robojudo.deploy import heading_preflight as cli
-
-    calls = []
-
-    def check(*args, **kwargs):
-        calls.append(kwargs)
-        if len(calls) == 1:
-            raise RuntimeError("c-full4 preflight estimator data stale: 0.1647s")
-        return dict(passed=True, protocol=assets.PROTOCOL)
-
-    monkeypatch.setattr(cli, "run_checks", check)
-    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
-    report = cli.run_startup_checks(5, None, None, latent_variant="tram", sensor_clock="tick", policy_version="c-full4")
-    assert report["passed"] and len(calls) == 2
-    assert all(call["policy_version"] == "c-full4" for call in calls)
-    assert report["startup_attempts"][0]["retryable_timing_failure"]
-
-
-@pytest.mark.parametrize("real", [False, True])
-@pytest.mark.parametrize("variant", ["tram", "tcn-gru"])
+@pytest.mark.parametrize("variant", ["tcn-gru"])
 @pytest.mark.parametrize("age", [0.199, 0.221, 0.237, 0.299, 0.301])
 def test_camera_visual_age_budget_reaches_pipeline_without_changing_real(monkeypatch, real, variant, age):
     from robojudo.controller.latent_ctrl import LatentCtrl

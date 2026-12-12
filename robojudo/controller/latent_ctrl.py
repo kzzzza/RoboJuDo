@@ -10,7 +10,7 @@ import numpy as np
 
 from robojudo.controller import Controller, ctrl_registry
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
-from robojudo.video.latent_packet import MAX_PACKET_BYTES, TRAM_CONTROL_MAX_AGE_S, VARIANTS, decode_packet
+from robojudo.video.latent_packet import MAX_PACKET_BYTES, VARIANTS, decode_packet
 from robojudo.video.latent_transport import LatestTcpReceiver
 
 
@@ -36,6 +36,7 @@ class LatentCtrl(Controller):
         self.received_time = None
         self.ended = False
         self.person_lost = False
+        self.held = False
         self.playing = bool(env is not None and env.cfg_env.is_sim)
         self.play_time = 0.0
         if cfg_ctrl.source == "file":
@@ -74,6 +75,7 @@ class LatentCtrl(Controller):
         self.play_time = 0.0
         self.ended = False
         self.person_lost = False
+        self.held = False
         self.root_position = self.root_quaternion = None
         if self.zs is not None:
             self.frame_id = 0
@@ -123,11 +125,13 @@ class LatentCtrl(Controller):
                 self.produced_time = item.produced_time
                 self.received_time = time.monotonic()
                 self.ended = False
+                self.held = False
                 self.person_lost = True
                 # Deliver this state transition before a newer z in the socket.
                 return
             if not np.isclose(np.linalg.norm(item.z), 16.0, atol=1e-3):
                 continue
+            self.held = item.held
             self.z = item.z
             self.root_position, self.root_quaternion = item.root_position, item.root_quaternion
             self.person_lost = False
@@ -177,12 +181,14 @@ class LatentCtrl(Controller):
             self.produced_time = item.produced_time
             self.received_time = received_time
             self.ended = False
+            self.held = False
             self.person_lost = True
             return
         if item.variant != self.cfg_ctrl.variant or not np.isclose(np.linalg.norm(item.z), 16.0, atol=1e-3):
             self.z = None
             self.frame_id = item.sequence
             return
+        self.held = item.held
         self.z = item.z
         self.person_lost = False
         self.frame_id = item.sequence
@@ -212,14 +218,17 @@ class LatentCtrl(Controller):
         age = float("inf") if self.capture_time is None else max(0.0, now - self.capture_time)
         idle = float("inf") if self.received_time is None else now - self.received_time
         max_age = self.cfg_ctrl.max_age_seconds
-        if self.cfg_ctrl.variant == "tram":
-            max_age = min(max_age, TRAM_CONTROL_MAX_AGE_S)
-        valid = self.z is not None and age <= max_age and idle <= self.cfg_ctrl.stale_seconds
+        held = getattr(self, "held", False)
+        freshness_time = self.produced_time if held else self.capture_time
+        freshness_age = float("inf") if freshness_time is None else now - freshness_time
+        valid = (self.z is not None and 0 <= freshness_age <= max_age
+                 and idle <= self.cfg_ctrl.stale_seconds)
         if self.tcp_receiver is not None:
             valid = valid and self.tcp_receiver.link_ready()
         return {"z": self.z.copy() if valid else None, "valid": valid, "ended": self.ended,
                 "person_lost": self.person_lost,
                 "frame_id": self.frame_id, "age": age, "capture_time": self.capture_time,
+                "held": held, "freshness_age": freshness_age,
                 "idle": idle, "max_age_seconds": max_age,
                 "stale_seconds": self.cfg_ctrl.stale_seconds,
                 "produced_time": self.produced_time, "sample_time": self.sample_time,

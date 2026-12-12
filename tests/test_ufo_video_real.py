@@ -62,9 +62,15 @@ class TcpLatentTests(unittest.TestCase):
                 self.assertFalse(ctrl.get_data()["valid"])
                 sender.send(encode_packet("tcn", 5, time.monotonic(), z))
                 self.assertTrue(_wait_for(lambda: ctrl.get_data()["valid"]))
+                sender.send(encode_packet("tcn", 6, time.monotonic() - 6, z, held=True))
+                held = _wait_for(lambda: (data if (data := ctrl.get_data())["frame_id"] == 6 else None))
+                self.assertTrue(held["valid"] and held["held"])
+                self.assertGreater(held["age"], 5.)
+                np.testing.assert_array_equal(held["z"], z)
                 sender.send(encode_packet("tcn", 0, time.monotonic(), z, session_id=42))
                 self.assertTrue(_wait_for(lambda: ctrl.get_data()["session_id"] == 42))
                 self.assertEqual(ctrl.get_data()["frame_id"], 0)
+                self.assertFalse(ctrl.get_data()["held"])
                 sender.send(encode_packet("tcn", 1, time.monotonic(), np.zeros(256, np.float32),
                                           session_id=42, person_lost=True))
                 # A fast reappearance must not overwrite the safety transition.
@@ -193,29 +199,6 @@ class VideoRealStateTests(unittest.TestCase):
         self.assertFalse(self._cycle(pipeline, valid=True, B=True))
         self.assertEqual(pipeline.real_state, "TRACKING")
 
-    def test_tram_expiry_returns_without_fault_and_requires_new_b(self):
-        pipeline = self._lying_tracking_pipeline()
-        pipeline._latent_ctrl().cfg_ctrl.variant = "tram"
-        last_target = np.linspace(-.1, .1, 29)
-        pipeline.env.target_guard.last_command = last_target.copy()
-        self.assertTrue(self._cycle(pipeline, valid=False))
-        self.assertEqual(pipeline.real_state, "RETURNING")
-        self.assertFalse(pipeline._fault_stop)
-        self.assertFalse(pipeline.policy.tracking_enabled)
-        np.testing.assert_array_equal(pipeline.env.targets[-1], last_target)
-        # Recovery while returning, including a held B, cannot resume inference.
-        for _ in range(int(pipeline.RETURN_SECONDS * pipeline.freq)):
-            self.assertTrue(self._cycle(pipeline, valid=True, B=True))
-        self.assertEqual(pipeline.real_state, "STANDING")
-        np.testing.assert_allclose(pipeline.env.targets[-1], pipeline.env.dof_cfg.default_pos)
-        self.assertTrue(self._cycle(pipeline, B=True))
-        self._cycle(pipeline)
-        self.assertFalse(self._cycle(pipeline, B=True))
-        self.assertEqual(pipeline.real_state, "TRACKING")
-        self._cycle(pipeline, valid=False)
-        self.assertTrue(self._cycle(pipeline, R2=True))
-        self.assertEqual(pipeline.real_state, "STOPPED")
-        self.assertGreater(pipeline.env.holds, 0)
 
     def test_auto_debug_failure_precedes_driver_construction(self):
         cfg = SimpleNamespace(env=SimpleNamespace(is_sim=False,

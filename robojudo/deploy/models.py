@@ -11,7 +11,6 @@ class ControlModel:
     reference_inputs: frozenset[str]
     config_suffix: str = ""
     requires_amo: bool = False
-    preflight: str = "check_ufo_m0_real.py"
     supports_policy_path: bool = False
     supports_sensor_clock: bool = False
     assets_module: str | None = None
@@ -25,9 +24,9 @@ class ControlModel:
 CONTROL_MODELS = {
     "m0": ControlModel("UfoM0Policy", "tcn", frozenset({"z"})),
     "v8": ControlModel("UfoV8Policy", "tcn-gru", frozenset({"z", "root_quaternion"}),
-                       "_v8", True, "check_ufo_v8.py", True, True, "robojudo.video.v8_assets"),
+                       "_v8", True, True, True, "robojudo.video.v8_assets"),
     "c-full4": ControlModel("UfoCFull4Policy", "tcn-gru", frozenset({"z", "root_quaternion"}),
-                            "_c_full4", True, "check_ufo_c_full4.py", True, True,
+                            "_c_full4", True, True, True,
                             "robojudo.video.c_full4_assets"),
 }
 
@@ -56,6 +55,13 @@ def select_control(args, parser):
 def configure_policy_options(cfg, args):
     policy_type = cfg.policy.policy_type
     model = next((m for m in CONTROL_MODELS.values() if m.policy_type == policy_type), None)
+    sensor_clock = getattr(args, "sensor_clock", None)
+    if sensor_clock is not None:
+        if model is None or not model.supports_sensor_clock or not hasattr(cfg.env, "sensor_clock"):
+            raise ValueError("--sensor-clock requires a heading-policy real environment")
+        if sensor_clock not in ("tick", "dds-source"):
+            raise ValueError("Unknown sensor clock")
+        cfg.env.sensor_clock = sensor_clock
     if model is None:
         if args.policy_path is not None:
             raise ValueError("--policy-path requires a V8 or C_full4 configuration")

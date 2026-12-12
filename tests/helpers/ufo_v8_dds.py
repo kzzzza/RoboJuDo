@@ -15,7 +15,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 from workstation_dds_loopback import DOMAIN, ROOT, configure_loopback
@@ -160,15 +159,12 @@ def run(output, hz=200, policy_path=None, latent_variant="tcn-gru", *, sensor_cl
             cfg.policy.policy_path = str(resolve_policy(policy_path, cfg.policy.model_dir))
         os.environ["UFO_REAL_ROBOT_OK"] = "1"
 
-        def loopback_gate(configuration, **_):
-            assert not configuration.env.is_sim
-            assert configuration.env.unitree.net_if == "lo" and configuration.env.dds_domain_id == 121
-            assert not configuration.auto_debug_mode
-            return sensor_clock
-
+        assert not cfg.env.is_sim
+        assert cfg.env.unitree.net_if == "lo" and cfg.env.dds_domain_id == 121
+        assert not cfg.auto_debug_mode
+        cfg.env.sensor_clock = sensor_clock
         pipeline_class = pipeline_registry.get(cfg.pipeline_type)
-        with patch(pipeline_class.__module__ + ".check_real_gate", side_effect=loopback_gate):
-            pipeline = pipeline_class(cfg)
+        pipeline = pipeline_class(cfg)
         origin = time.monotonic()
         last_frame = -1
         yaw = 0.0
@@ -383,7 +379,7 @@ if __name__ == "__main__":
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default="tick")
     parser.add_argument("--policy-path", help="Optional installed heading checkpoint")
     parser.add_argument("--policy-version", choices=("v8", "c-full4"), default="v8")
-    parser.add_argument("--latent-variant", choices=("tcn-gru", "tram"), default="tcn-gru")
+    parser.add_argument("--latent-variant", choices=("tcn-gru",), default="tcn-gru")
     arguments = parser.parse_args()
     run(arguments.output, arguments.hz, arguments.policy_path, arguments.latent_variant,
         sensor_clock=arguments.sensor_clock, policy_version=arguments.policy_version)

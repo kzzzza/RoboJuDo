@@ -7,6 +7,8 @@ from collections import deque
 
 import numpy as np
 
+from robojudo.video.latent_packet import reference_time
+
 from robojudo.pipeline import pipeline_registry
 from robojudo.pipeline.rl_pipeline import RlPipeline
 from robojudo.pipeline.ufo_runtime import UfoRuntimeMixin
@@ -137,6 +139,7 @@ class UfoM0Pipeline(UfoRuntimeMixin, RlPipeline):
                 "sample_time_s": source.get("sample_time"),
                 "source_frame_id": source.get("source_frame_id"),
                 "session_id": source.get("session_id"),
+                "held": source.get("held", False),
                 "base_height_m": float(self.env.data.qpos[2]),
                 "base_tilt_rad": tilt,
             })
@@ -275,13 +278,6 @@ class UfoM0Pipeline(UfoRuntimeMixin, RlPipeline):
                                source.get("frame_id"), source.get("age", float("nan")),
                                source.get("max_age_seconds", float("nan")),
                                source.get("idle", float("nan")), source.get("stale_seconds", float("nan")))
-                if getattr(self._latent_ctrl().cfg_ctrl, "variant", None) == "tram":
-                    logger.warning("UFO TRAM reference unavailable; returning to standing, press B after recovery")
-                    self._begin_return()
-                    # Send the last commanded target on this transition cycle;
-                    # subsequent cycles interpolate to standing without old z.
-                    self.env.step(self._return_start)
-                    return self._finish_handled(ctrl_data, buttons)
                 self._enter_stop("video latent source stale or invalid", fault=True)
                 if self._has_actuated:
                     self._send_hold()
@@ -423,7 +419,8 @@ class UfoM0Pipeline(UfoRuntimeMixin, RlPipeline):
         if not (self._real_mode and self._video_mode and self.real_state == "TRACKING"):
             return
         captured = ctrl_data["LatentCtrl"].get("capture_time")
-        if captured is None or time.monotonic() - captured > 5.0:
+        freshness = reference_time(ctrl_data["LatentCtrl"])
+        if freshness is None or not 0 <= time.monotonic() - freshness <= 5.0:
             raise ValueError("Video latent exceeded 5 seconds before actuation")
         source = ctrl_data["LatentCtrl"]
         produced = source.get("produced_time")
@@ -434,6 +431,7 @@ class UfoM0Pipeline(UfoRuntimeMixin, RlPipeline):
             "sample_time_s": source.get("sample_time"),
             "source_frame_id": source.get("source_frame_id"),
             "session_id": source.get("session_id"),
+            "held": source.get("held", False),
         })
 
     def safety_check(self):
