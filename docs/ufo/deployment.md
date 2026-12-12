@@ -36,7 +36,8 @@ UFO_REAL_ROBOT_OK=1 .venv/bin/python scripts/run_ufo_workstation_real.py \
   --net-if enp8s0 --policy-version c-full4 --sensor-clock dds-source \
   --variant tcn-gru --with-amo \
   --camera-backend k4a --camera 0 \
-  --vision-profile low-latency
+  --vision-profile low-latency \
+  --show-detection-box
 ```
 
 ## 2. m0 + TCN-GRU
