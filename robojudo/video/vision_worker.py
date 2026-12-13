@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import ufo_trace as trace
 from .latent_packet import ROOT_VARIANTS, encode_packet
 from .vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
 
@@ -312,8 +313,13 @@ class VisionWorker:
             if self.first_capture_time is None:
                 self.first_capture_time = frame.captured_at
             began = time.monotonic()
+            if trace.enabled:
+                trace.mark("vision", at=began, frame=frame.index, capture=frame.captured_at)
             feature = self._feature(frame, allow_missing=not finalize)
             self.feature_seconds.append(time.monotonic() - began)
+            if trace.enabled:
+                trace.mark("feature_return", frame=frame.index, capture=frame.captured_at,
+                           found=feature is not None)
             if on_frame is not None and not on_frame(frame, self.detected_box):
                 break
             if feature is None:
@@ -443,7 +449,13 @@ class VisionWorker:
                                                sample_time=sample.sample_time,
                                                produced_time=time.monotonic(),
                                                person_lost=person_lost, held=sample.held, **root_fields)
+                        if trace.enabled:
+                            from .latent_packet import decode_packet
+                            traced = decode_packet(packet)
+                            trace.packet("ready", traced, at=traced.produced_time)
                         transmit(packet)
+                        if trace.enabled:
+                            trace.packet("enqueue" if network_sender is not None else "send", traced)
                         self.packets_sent += 1
                         sent_at = time.monotonic()
                         if not person_lost and not sample.held and any(value is not None for _, value, _ in batch):

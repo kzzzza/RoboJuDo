@@ -1,0 +1,44 @@
+"""Optional P01 recorder. No file I/O or serialization during control."""
+import atexit
+from collections import deque
+import itertools
+import json
+import os
+from pathlib import Path
+import socket
+import time
+
+DIRECTORY = os.getenv("UFO_TRACE_DIR")
+enabled = bool(DIRECTORY)
+_rows = deque(maxlen=65536)
+_index = itertools.count()
+
+
+def mark(event, at=None, **fields):
+    _rows.append(dict(event=event, t=time.monotonic() if at is None else at,
+                      index=next(_index), **fields))
+
+
+def packet(event, item, **fields):
+    mark(event, session=item.session_id, seq=item.sequence, frame=item.source_frame_id,
+         capture=item.capture_time, produced=item.produced_time, held=item.held,
+         lost=item.person_lost, eof=item.eof, **fields)
+
+
+def policy(event, source, **fields):
+    mark(event, session=source.get("session_id"), seq=source.get("frame_id"),
+         frame=source.get("source_frame_id"), capture=source.get("capture_time"),
+         produced=source.get("produced_time"), held=source.get("held", False), **fields)
+
+
+def flush():
+    if not _rows:
+        return
+    path = Path(DIRECTORY) / f"{socket.gethostname()}-{os.getpid()}-{time.time_ns()}.jsonl"
+    with path.open("x") as stream:
+        for row in tuple(_rows):
+            stream.write(json.dumps(row, default=lambda x: x.tolist()) + "\n")
+
+
+if enabled:
+    atexit.register(flush)

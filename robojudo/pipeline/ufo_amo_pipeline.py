@@ -13,6 +13,7 @@ import robojudo.environment
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.config.g1.env.g1_ufo_m0_env_cfg import G1UfoM0RealEnvCfg
 from robojudo.controller import CtrlManager
+from robojudo.video import ufo_trace as trace
 from robojudo.environment.utils.real_target_guard import RealTargetGuard
 from robojudo.pipeline import Pipeline, pipeline_registry
 from robojudo.pipeline.rl_pipeline import PolicyWrapper
@@ -246,8 +247,12 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
 
     def _ufo_target(self, data, ctrl):
         started = time.monotonic()
+        if trace.enabled:
+            trace.policy("consume", ctrl["LatentCtrl"], at=started, step=self.timestep)
         obs, _ = self.policy.get_observation(data, ctrl)
         target = self.policy.get_pd_target(obs)
+        if trace.enabled:
+            trace.mark("raw", step=self.timestep, q=target.copy())
         self.policy.post_step_callback([])
         self._timing("UFO", started)
         return target
@@ -287,6 +292,9 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
         if not self._real_mode:
             target = self.guard.filter(target, self.env.dof_pos)
         self.env.step(target)
+        if trace.enabled and mode == "UFO":
+            trace.policy("command", source, step=self.timestep, q=self.guard.last_command.copy(),
+                         real=self._real_mode)
         self._has_actuated = True
         self._last_q = self.guard.last_command.copy()
         self._last_kp, self._last_kd = kp.copy(), kd.copy()

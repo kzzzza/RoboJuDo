@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from .teacher_velocity import endpoint_observations, velocity_options
 from .vision_worker import Sample, VisionWorker
 from .vision_fast import FastVisionWorker
 
@@ -20,6 +21,7 @@ class TeacherDecoderB:
 
     def __init__(self, bundle, device):
         import torch
+        self.velocity = velocity_options()
         bundle.verify()
         self.bundle, self.device = bundle, device
         from lib.model.g1_head import build_g1_regressor
@@ -42,10 +44,12 @@ class TeacherDecoderB:
 
     def reset(self):
         self.motion_history = deque(maxlen=self.WINDOW)
+        self.pose_age = deque(maxlen=self.WINDOW)
+        self.capture_history = deque(maxlen=self.WINDOW)
         self.last_index = None
         self.last_state = None
 
-    def compute(self, u, sample_time):
+    def compute(self, u, sample_time, *, captured_at=None):
         import torch
 
         u = torch.as_tensor(u, device=self.device, dtype=torch.float32)
@@ -54,6 +58,11 @@ class TeacherDecoderB:
         if not np.isfinite(sample_time) or abs(sample_time * 30 - round(sample_time * 30)) > 1e-5:
             raise ValueError("Teacher requires a 30 Hz sample timestamp")
         index = round(sample_time * 30)
+        if self.velocity.get("valid_dt"):
+            stamp = sample_time if captured_at is None else float(captured_at)
+            if (not np.isfinite(stamp) or
+                    (self.capture_history and stamp <= self.capture_history[-1])):
+                raise ValueError("Teacher capture clock repeated/backwards; reset the stream")
         if self.last_index is not None and not 0 < index - self.last_index <= self.WINDOW:
             raise ValueError("Teacher sample timestamp repeated/backwards or gap requires reset")
         began = time.monotonic()
@@ -73,13 +82,29 @@ class TeacherDecoderB:
         else:
             self.motion_history.extend([self.motion_history[-1]] * (index - self.last_index - 1))
             self.motion_history.append(pose)
+        if self.velocity.get("valid_dt"):
+            if self.last_index is None:
+                # -1 marks initial padding. Positive ages mark actual holds.
+                self.pose_age.extend([-1] * (self.WINDOW - 1))
+                self.capture_history.extend(stamp + np.arange(1 - self.WINDOW, 0) / 30)
+            else:
+                self.pose_age.extend(range(1, index - self.last_index))
+                self.capture_history.extend([self.capture_history[-1]] * (index - self.last_index - 1))
+            self.pose_age.append(0)
+            self.capture_history.append(stamp)
         self.last_index = index
         position, quaternion, dof = (np.stack(items) for items in zip(*self.motion_history))
         raw = dict(fps=np.array([30], np.int64), root_trans=position, root_rot_quat=quaternion, dof=dof)
         times = np.arange(index - self.WINDOW + 1, index + 1, dtype=np.float64) / 30
         # Preserve the existing B state/FK/joint mapping and velocity convention.
         # There is no contact inference, pose filter, IK or ground correction.
-        obs, privileged = self.adapter.observations(raw, times)
+        if self.velocity:
+            obs, privileged = endpoint_observations(
+                self.adapter, raw, times, **self.velocity,
+                valid=np.asarray(self.pose_age) == 0, observed=self.capture_history,
+                prefix_age=max(0, self.pose_age[0]) if self.pose_age else 0)
+        else:
+            obs, privileged = self.adapter.observations(raw, times)
         z = self.backward.encode(obs[-1:], privileged[-1:])[0].copy()
         if z.shape != (256,) or not np.isfinite(z).all() or not np.isclose(np.linalg.norm(z), 16, atol=1e-3):
             raise ValueError("Invalid teacher latent reference")
@@ -156,8 +181,17 @@ class TeacherWorkerMixin:
         self.tcam_seconds.append(time.monotonic() - began)
         began = time.monotonic()
         sample = self.samples[-1]
-        z, position, quaternion = self.head.compute(u[-1], sample.sample_time)
+        if getattr(self.head, "velocity", {}).get("valid_dt"):
+            z, position, quaternion = self.head.compute(
+                u[-1], sample.sample_time, captured_at=sample.captured_at)
+        else:
+            z, position, quaternion = self.head.compute(u[-1], sample.sample_time)
         self.backend_seconds.append(time.monotonic() - began)
+        from . import ufo_trace as trace
+        if trace.enabled and getattr(self.head, "timings", None):
+            decode_s, state_b_s = self.head.timings[-1]
+            trace.mark("teacher", frame=sample.source_frame_id, capture=sample.captured_at,
+                       tcam_host_s=self.tcam_seconds[-1], decode_host_s=decode_s, state_b_s=state_b_s)
         self.last_root_reference = (sample.index, position, quaternion)
         self.last_emitted = sample.index
         self.last_output_sample = sample
@@ -181,6 +215,8 @@ class TeacherWorkerMixin:
                        teacher_head_dtype="torch.float32", teacher_B_provider="CPUExecutionProvider",
                        teacher_contact_enabled=False, teacher_ik_enabled=False, teacher_postprocess="none",
                        teacher_source=str(self.bundle.ROOT), output_stride="latest processed image")
+        if getattr(self.head, "velocity", None):
+            metrics["teacher_velocity"] = dict(self.head.velocity)
         if self.head.timings:
             values = np.asarray(self.head.timings)
             for i, name in enumerate(("decode", "state_B")):

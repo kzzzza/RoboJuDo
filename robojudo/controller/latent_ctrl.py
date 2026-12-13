@@ -11,6 +11,7 @@ import numpy as np
 from robojudo.controller import Controller, ctrl_registry
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
 from robojudo.video.latent_packet import MAX_PACKET_BYTES, VARIANTS, decode_packet
+from robojudo.video import ufo_trace as trace
 from robojudo.video.latent_transport import LatestTcpReceiver
 
 
@@ -122,6 +123,8 @@ class LatentCtrl(Controller):
                 item = decode_packet(packet)
             except ValueError:
                 continue
+            if trace.enabled:
+                trace.packet("receive", item, transport="local")
             if item.variant != self.cfg_ctrl.variant:
                 continue
             if reset and not reset.accept(item):

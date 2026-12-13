@@ -1,6 +1,10 @@
 """Timestamped 30 Hz frames for the separate UFO vision process."""
 
 import time
+try:
+    from . import ufo_trace as trace
+except ImportError:
+    import ufo_trace as trace
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +37,8 @@ class LatestFrameSource:
             for frame in self.source:
                 if self.stop.is_set():
                     break
+                if trace.enabled:
+                    trace.mark("capture", at=frame.captured_at, frame=frame.index)
                 with self.changed:
                     if self.latest is not None:
                         self.dropped += 1
