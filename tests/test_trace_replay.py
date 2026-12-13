@@ -1,6 +1,6 @@
 """Deterministic timing fixture, independent of robot SDK and GPU."""
 from pathlib import Path
-import os
+import tempfile
 import sys
 import unittest
 import numpy as np
@@ -42,6 +42,28 @@ def replay():
 
 
 class Replay(unittest.TestCase):
+    def test_trace_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "trial"
+            trace.configure(path)
+            try:
+                self.assertTrue(trace.enabled)
+                trace.mark("capture", frame=3)
+                trace.flush()
+                trace.flush()
+                (result,) = path.glob("*.jsonl")
+                self.assertIn('"frame": 3', result.read_text())
+                second = path / "next"
+                trace.configure(second)
+                trace.mark("capture", frame=4)
+                trace.configure(None)
+                (next_file,) = second.glob("*.jsonl")
+                self.assertNotIn('"frame": 3', next_file.read_text())
+                self.assertIn('"frame": 4', next_file.read_text())
+            finally:
+                trace.configure(None)
+            self.assertFalse(trace.enabled)
+
     def test_feedback_clock(self):
         rows = [
             dict(event="feedback", step=0, t=1., q=[0.], tick=0xffffffff),
@@ -73,7 +95,7 @@ class Replay(unittest.TestCase):
     def test_replay(self):
         rows = replay()
         out = report(rows)
-        self.assertEqual(trace.enabled, bool(os.getenv("UFO_TRACE_DIR")))
+        self.assertFalse(trace.enabled)
         self.assertEqual(out["overrun_rate"], 1/6)
         for name, n in dict(repeat_frame=4, repeat_seq=3, skip_frame=2, skip_seq=1,
                             sent_without_receive=1, held=3, missing_feedback=1).items():

@@ -1,7 +1,6 @@
 """Optional blending of two directions in the frozen UFO latent space (50 Hz)."""
 
 import math
-import os
 
 import numpy as np
 
@@ -24,13 +23,9 @@ class YawBlend:
 
     def __init__(self, mode="full"):
         if mode not in ("full", "mid", "adaptive"):
-            raise ValueError("RGB_BFM_YAW must be full, mid or adaptive")
+            raise ValueError("--yaw-blend must be full, mid or adaptive")
         self.mode = mode
         self.reset()
-
-    @classmethod
-    def from_env(cls):
-        return cls(os.environ.get("RGB_BFM_YAW", "full"))
 
     def reset(self):
         self.previous = None

@@ -69,6 +69,8 @@ UFO_REAL_ROBOT_OK=1 .venv/bin/python scripts/run_ufo_workstation_real.py \
 
 ## 4. C_full4 + teacher
 
+仿真和工作站共用[实验参数与机位标定说明](rgb_bfm_trials.md)。可在原命令末尾追加 `--teacher-angular`、`--teacher-joint`、`--teacher-valid-dt`、`--xy-config .local/xy/camera.json`、`--yaw-blend full` 或 `--trace-dir .local/traces/run01`。省略这些参数保留原行为。
+
 sim：
 
 ```bash

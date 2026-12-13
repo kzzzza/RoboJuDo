@@ -1,21 +1,17 @@
 """Opt-in causal velocity ablations on the live 30 Hz Teacher endpoint only."""
-import os
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
 
-def velocity_options():
-    options = {}
-    for key in ("joint", "angular", "valid_dt"):
-        name = "RGB_BFM_TEACHER_" + key.upper()
-        value = os.environ.get(name, "0")
-        if value not in ("0", "1"):
-            raise ValueError(f"{name} must be 0 or 1")
-        if value == "1":
-            options[key] = True
-    return options
+def velocity_options(*, joint=False, angular=False, valid_dt=False):
+    """Keep only explicit switches so the default uses the original FK/B path."""
+    switches = dict(joint=joint, angular=angular, valid_dt=valid_dt)
+    for name, enabled in switches.items():
+        if not isinstance(enabled, bool):
+            raise ValueError(f"Teacher {name} must be a boolean")
+    return {name: True for name, enabled in switches.items() if enabled}
 
 
 def _intervals(times, valid, prefix_age, observed):

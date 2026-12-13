@@ -34,21 +34,19 @@ class TeacherXY(unittest.TestCase):
                            intrinsic=[[1000, 0, 640], [0, 1000, 360], [0, 0, 1]],
                            up=[0, -1, 0], height_m=1.2, image_size=[1280, 720])
         self.camera.write_text(json.dumps(self.config), encoding="utf-8")
-        env = patch.dict(os.environ, {"RGB_BFM_XY_CONFIG": str(self.camera)})
-        env.start()
-        self.addCleanup(env.stop)
 
     def test_explicit_opt_in_and_integrity(self):
-        with patch.dict(os.environ, {"RGB_BFM_XY_CONFIG": ""}):
-            self.assertIsNone(self.reader.configured())
-        self.assertEqual(self.reader.configured().mode, "hmr2")
+        self.assertIsNone(self.reader.configured())
+        self.assertEqual(self.reader.configured(self.camera).mode, "hmr2")
+        self.assertEqual(self.reader.configured(os.path.relpath(self.camera)).mode, "hmr2")
+        self.assertIsNone(self.reader.configured())
         for invalid in (dict(sha256="0" * 64), dict(up=[0, 1, 0]), dict(height_m=0)):
             self.camera.write_text(json.dumps(dict(self.config, **invalid)), encoding="utf-8")
             with self.assertRaises(ValueError):
-                self.reader.configured()
+                self.reader.configured(self.camera)
 
     def test_capture_clock_and_reacquisition(self):
-        tracker = self.reader.configured()
+        tracker = self.reader.configured(self.camera)
         root = np.array([.2, -.4, .78])
         def sample(i, x):
             box = None if x is None else [560 + x, 200, 720 + x, 600]

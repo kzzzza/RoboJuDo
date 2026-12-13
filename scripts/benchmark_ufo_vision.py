@@ -31,10 +31,14 @@ def main():
     parser.add_argument("--accel-dir", default=str(ROOT / ".local/vision_accel"))
     parser.add_argument("--packages", default=str(ROOT / ".local/rgb_bfm"))
     from robojudo.video.backends import VISION_BACKENDS, create_backend
+    from robojudo.deploy.options import add_trial_arguments, validate_trial_arguments
+    from robojudo.video import ufo_trace
+    add_trial_arguments(parser, vision=True)
     parser.add_argument("--variant", choices=tuple(VISION_BACKENDS), default="tcn")
     parser.add_argument("--emit-root", action="store_true")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
+    validate_trial_arguments(args, parser)
     directory = Path(args.output_dir).resolve()
     if (directory / "metrics.json").exists() or (directory / "z.npy").exists():
         raise FileExistsError(f"Use a new benchmark output directory: {directory}")
@@ -44,6 +48,7 @@ def main():
     os.environ.setdefault("MPLCONFIGDIR", str(runtime))
     from robojudo.video.latent_packet import decode_packet
     args.camera = None
+    ufo_trace.configure(args.trace_dir)
     worker = create_backend(args).worker
     endpoint = directory / "vision.sock"
     if endpoint.exists():

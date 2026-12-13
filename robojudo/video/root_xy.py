@@ -8,20 +8,16 @@ import math
 import numpy as np
 
 
-def configured():
+def configured(path=None):
     """Explicit opt-in. Camera calibration must describe the detector input."""
     import hashlib
     import json
-    import os
     from pathlib import Path
     import io
 
-    name = os.environ.get("RGB_BFM_XY_CONFIG")
-    if not name:
+    if path is None:
         return None
-    path = Path(name)
-    if not path.is_absolute():
-        raise ValueError("RGB_BFM_XY_CONFIG must be absolute")
+    path = Path(path).expanduser()
     obj = json.loads(path.read_text(encoding="utf-8"))
     schema = obj.get("schema")
     if schema not in ("rgb-bfm-fixed-camera-v1", "rgb-bfm-box-displacement-v1",

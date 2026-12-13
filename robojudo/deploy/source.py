@@ -7,7 +7,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments, validate_display_ref
+from robojudo.deploy.options import (
+    add_trial_arguments, add_vision_arguments, validate_display_ref, validate_trial_arguments,
+)
+from robojudo.video import ufo_trace
 from robojudo.video.latent_packet import VARIANTS
 from robojudo.video.backends import backend_type
 
@@ -32,8 +35,10 @@ def main():
     parser.add_argument("--metrics-json")
     parser.add_argument("--output-dir", help="Save emitted streaming z and frame indices for comparison")
     add_vision_arguments(parser)
+    add_trial_arguments(parser, vision=True)
     args = parser.parse_args()
     validate_display_ref(args, parser)
+    validate_trial_arguments(args, parser)
     if args.show_detection_box and (args.camera is None or not args.show_camera):
         parser.error("--show-detection-box requires --camera and --show-camera")
     if args.emit_root and (not {"root_position", "root_quaternion"}.issubset(backend_type(args.variant).outputs)
@@ -94,6 +99,7 @@ def main():
 
         from robojudo.video.backends import create_backend
 
+        ufo_trace.configure(args.trace_dir)
         worker = create_backend(args)
         if args.check_runtime:
             print(f"Vision runtime ready: {args.variant}, {args.vision_profile}", flush=True)
@@ -115,7 +121,7 @@ def main():
                            camera_backend=args.camera_backend, show_camera=args.show_camera,
                            camera_rotation=args.camera_rotate, emit_root=args.emit_root,
                            show_detection_box=args.show_detection_box,
-                           preview=preview,
+                           preview=preview, live_replay=args.video is not None and args.xy_config is not None,
                            tcp_host="127.0.0.1" if tunnel is not None else None,
                            tcp_port=args.tcp_port, healthcheck=check_tunnel if tunnel is not None else None)
     finally:

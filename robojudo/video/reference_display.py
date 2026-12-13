@@ -15,8 +15,7 @@ import numpy as np
 
 from .sim_recording import ROOT, SOCKET_ENV, REFERENCE_ENV as RECORD_REFERENCE_ENV, _Sender, _json
 
-WINDOW = ("Teacher Decoder reference - XY readout" if os.environ.get("RGB_BFM_XY_CONFIG")
-          else "Teacher Decoder reference - raw pose")
+WINDOW = "Teacher Decoder reference"
 
 
 class ReferencePublisher:

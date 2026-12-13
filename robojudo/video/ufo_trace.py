@@ -8,10 +8,27 @@ from pathlib import Path
 import socket
 import time
 
-DIRECTORY = os.getenv("UFO_TRACE_DIR")
-enabled = bool(DIRECTORY)
+_directory = None
+enabled = False
 _rows = deque(maxlen=65536)
 _index = itertools.count()
+
+
+def configure(directory=None):
+    """Configure this process before starting capture or control."""
+    global _directory, enabled, _index
+    target = None if directory is None else Path(directory).expanduser().resolve()
+    if target is not None:
+        target.mkdir(parents=True, exist_ok=True)
+    if enabled:
+        flush()
+        atexit.unregister(flush)
+    _rows.clear()
+    _index = itertools.count()
+    _directory = target
+    enabled = target is not None
+    if enabled:
+        atexit.register(flush)
 
 
 def mark(event, at=None, **fields):
@@ -32,13 +49,10 @@ def policy(event, source, **fields):
 
 
 def flush():
-    if not _rows:
+    if not enabled or not _rows:
         return
-    path = Path(DIRECTORY) / f"{socket.gethostname()}-{os.getpid()}-{time.time_ns()}.jsonl"
+    path = _directory / f"{socket.gethostname()}-{os.getpid()}-{time.time_ns()}.jsonl"
     with path.open("x") as stream:
         for row in tuple(_rows):
             stream.write(json.dumps(row, default=lambda x: x.tolist()) + "\n")
-
-
-if enabled:
-    atexit.register(flush)
+    _rows.clear()

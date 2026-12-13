@@ -19,11 +19,13 @@ from .vision_fast import FastVisionWorker
 class TeacherDecoderB:
     WINDOW = 50
 
-    def __init__(self, bundle, device):
+    def __init__(self, bundle, device, *, teacher_joint=False, teacher_angular=False,
+                 teacher_valid_dt=False, xy_config=None):
         import torch
         from .root_xy import configured
-        self.root_xy = configured()
-        self.velocity = velocity_options()
+        self.root_xy = configured(xy_config)
+        self.velocity = velocity_options(joint=teacher_joint, angular=teacher_angular,
+                                         valid_dt=teacher_valid_dt)
         bundle.verify()
         self.bundle, self.device = bundle, device
         from lib.model.g1_head import build_g1_regressor
@@ -145,6 +147,13 @@ class TeacherWorkerMixin:
     STRIDE = 1
     CONTEXT_STRIDE = 4
 
+    def __init__(self, *args, teacher_joint=False, teacher_angular=False,
+                 teacher_valid_dt=False, xy_config=None, **kwargs):
+        # Both worker types construct the decoder during super().__init__.
+        self._teacher_options = dict(teacher_joint=teacher_joint, teacher_angular=teacher_angular,
+                                     teacher_valid_dt=teacher_valid_dt, xy_config=xy_config)
+        super().__init__(*args, **kwargs)
+
     def process(self, source, *, finalize=True, on_frame=None):
         # VisionBackend.finish() uses an empty tuple for the EOF-only call.
         eof_only = isinstance(source, tuple) and not source
@@ -162,7 +171,7 @@ class TeacherWorkerMixin:
             yield batch
 
     def _load_head(self):
-        return TeacherDecoderB(self.bundle, self.device)
+        return TeacherDecoderB(self.bundle, self.device, **self._teacher_options)
 
     def _warm_head(self):
         self.head.reset()

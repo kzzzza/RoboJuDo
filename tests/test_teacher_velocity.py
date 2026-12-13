@@ -50,6 +50,15 @@ def decoder(adapter, ufo_bfm):
     return head
 
 
+class VelocityOptions(unittest.TestCase):
+    def test_switches(self):
+        self.assertEqual(velocity_options(), {})
+        self.assertEqual(velocity_options(angular=True), {"angular": True})
+        self.assertEqual(velocity_options(joint=True, valid_dt=True), {"joint": True, "valid_dt": True})
+        with self.assertRaises(ValueError):
+            velocity_options(valid_dt="true")
+
+
 class Velocity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -60,15 +69,6 @@ class Velocity(unittest.TestCase):
         cls.adapter = ufo_bfm.StateAdapter(SimpleNamespace(
             xml_path=ufo_bfm.RESOURCE_DIR / "g1_29dof.xml",
             model_to_xml_dof=ufo_bfm.EXPECTED_MODEL_TO_XML))
-
-    def test_switches(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(velocity_options(), {})
-            os.environ["RGB_BFM_TEACHER_ANGULAR"] = "1"
-            self.assertEqual(velocity_options(), {"angular": True})
-            os.environ["RGB_BFM_TEACHER_VALID_DT"] = "true"
-            with self.assertRaises(ValueError):
-                velocity_options()
 
     def test_isolation(self):
         raw = trajectory(T)

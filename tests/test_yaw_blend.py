@@ -2,7 +2,10 @@
 import importlib.util
 import math
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -52,6 +55,48 @@ class TestBlend(unittest.TestCase):
                 self.assertEqual(gate.strength, 1)
         with self.assertRaises(ValueError):
             gate.apply(self.raw, self.full, math.nan, 0, 0)
+
+
+class TestPolicyOptions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Isolate policy selection from hardware and vision backend imports.
+        path = Path(__file__).resolve().parents[1] / "robojudo/deploy/models.py"
+        spec = importlib.util.spec_from_file_location("_trial_models", path)
+        cls.models = importlib.util.module_from_spec(spec)
+        backend = SimpleNamespace(outputs={"z", "root_quaternion"}, reference_max_age_s=None)
+        backends = SimpleNamespace(backend_type=lambda _: backend)
+        with patch.dict(sys.modules, {spec.name: cls.models, "robojudo.video.backends": backends}):
+            spec.loader.exec_module(cls.models)
+
+    def setUp(self):
+        self.cfg = SimpleNamespace(policy=SimpleNamespace(policy_type="UfoCFull4Policy", yaw_blend="full"))
+        self.args = SimpleNamespace(latent_variant=None, policy_path=None)
+
+    def test_explicit_modes(self):
+        for mode in ("mid", "adaptive", "full"):
+            with self.subTest(mode=mode):
+                self.args.yaw_blend = mode
+                self.models.configure_policy_options(self.cfg, self.args)
+                self.assertEqual(self.cfg.policy.yaw_blend, mode)
+
+    def test_omitted_option_preserves_config(self):
+        self.models.configure_policy_options(self.cfg, self.args)
+        self.assertEqual(self.cfg.policy.yaw_blend, "full")
+        self.args.yaw_blend = None
+        self.cfg.policy.yaw_blend = "mid"
+        self.models.configure_policy_options(self.cfg, self.args)
+        self.assertEqual(self.cfg.policy.yaw_blend, "mid")
+
+    def test_invalid_mode_or_policy(self):
+        self.args.yaw_blend = "off"
+        with self.assertRaisesRegex(ValueError, "--yaw-blend"):
+            self.models.configure_policy_options(self.cfg, self.args)
+        self.args.yaw_blend = "full"
+        for kind in ("UfoM0Policy", "OtherPolicy"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "C_full4"):
+                self.cfg.policy.policy_type = kind
+                self.models.configure_policy_options(self.cfg, self.args)
 
 
 if __name__ == "__main__":

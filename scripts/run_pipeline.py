@@ -1,6 +1,8 @@
 # Fix OMP perfmance issue on ARM platform (Jetson)
 import os
 import platform
+import sys
+from pathlib import Path
 
 if platform.machine().startswith("aarch64"):
     os.environ["OMP_NUM_THREADS"] = "1"
@@ -39,14 +41,18 @@ def parse_args():
     )
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default=None,
                         help="Raw sensor clock for heading-policy real environments")
+    add_trial_arguments(parser, control=True)
     args = parser.parse_args()
     if args.record_video and args.show_reference:
         parser.error("--record-video is headless; use --video-content comparison for the reference")
     return args
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from robojudo.deploy.models import configure_policy_options
+from robojudo.deploy.options import add_trial_arguments
 from robojudo.deploy.reporting import write_video_report
+from robojudo.video import ufo_trace
 
 
 def main():
@@ -66,6 +72,7 @@ def main():
         # The independent comparison process renders the live simulator state.
         cfg.env.render = False
     configure_policy_options(cfg, args)
+    ufo_trace.configure(args.trace_dir)
     if args.net_if:
         if not hasattr(cfg.env, "unitree"):
             raise ValueError("--net-if requires a Unitree environment")

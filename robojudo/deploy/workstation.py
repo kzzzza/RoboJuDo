@@ -6,7 +6,9 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments
+from robojudo.deploy.options import (
+    add_trial_arguments, add_vision_arguments, trial_commands, validate_trial_arguments,
+)
 from robojudo.video.latent_packet import VARIANTS
 from robojudo.deploy.models import CONTROL_MODELS, select_control
 
@@ -34,8 +36,11 @@ def main():
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--show-detection-box", action="store_true")
     add_vision_arguments(parser)
+    add_trial_arguments(parser, vision=True, control=True)
     args = parser.parse_args()
     model = select_control(args, parser)
+    validate_trial_arguments(args, parser)
+    vision_flags, control_flags = trial_commands(args)
     advanced = model.requires_amo
     config = CONFIG + (model.config_suffix or ("_amo" if args.with_amo else ""))
     if os.environ.get("UFO_REAL_ROBOT_OK") != "1":
@@ -88,6 +93,7 @@ def main():
                         "--vision-profile", args.vision_profile, "--hmr-backend", args.hmr_backend,
                         "--detector-backend", args.detector_backend,
                         "--accel-dir", str(ROOT / args.accel_dir)]
+            command += vision_flags
             if advanced:
                 command.append("--emit-root")
             if not args.no_preview:
@@ -109,6 +115,7 @@ def main():
             control_command = [control_python, str(ROOT / "scripts/run_pipeline.py"), "-c", config,
                                "--net-if", args.net_if, "--latent-variant", args.variant,
                                "--latent-socket", str(socket_path), "--metrics-json", str(output / "control_metrics.json")]
+            control_command += control_flags
             if model.supports_sensor_clock:
                 control_command += ["--sensor-clock", args.sensor_clock]
             if args.policy_path is not None:

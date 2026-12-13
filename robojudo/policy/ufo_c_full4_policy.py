@@ -36,7 +36,7 @@ class UfoCFull4Policy(UfoHeadingPolicy):
     def __init__(self, cfg_policy, device="cpu"):
         if device != "cpu":
             raise ValueError("C_full4 control requires CPU inference")
-        self.yaw_blend = YawBlend.from_env()
+        self.yaw_blend = YawBlend(getattr(cfg_policy, "yaw_blend", "full"))
         super().__init__(cfg_policy, device)
         self.directory = Path(cfg_policy.model_dir).expanduser().resolve()
         self.manifest = verify_c_full4(self.directory)

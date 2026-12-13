@@ -56,6 +56,13 @@ def select_control(args, parser):
 def configure_policy_options(cfg, args):
     policy_type = cfg.policy.policy_type
     model = next((m for m in CONTROL_MODELS.values() if m.policy_type == policy_type), None)
+    yaw_blend = getattr(args, "yaw_blend", None)
+    if yaw_blend is not None:
+        if model is not CONTROL_MODELS["c-full4"]:
+            raise ValueError("--yaw-blend requires a C_full4 configuration")
+        if yaw_blend not in ("full", "mid", "adaptive"):
+            raise ValueError("--yaw-blend must be full, mid or adaptive")
+        cfg.policy.yaw_blend = yaw_blend
     sensor_clock = getattr(args, "sensor_clock", None)
     if sensor_clock is not None:
         if model is None or not model.supports_sensor_clock or not hasattr(cfg.env, "sensor_clock"):
