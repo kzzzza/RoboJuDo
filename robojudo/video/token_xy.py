@@ -3,7 +3,7 @@ import numpy as np
 
 
 class Projection:
-    def __init__(self, intrinsic, up, height, size):
+    def __init__(self, intrinsic, up, height, size, *, distortion=None):
         K=np.asarray(intrinsic,float)
         g=np.asarray(up,float)
         if (K.shape!=(3,3) or g.shape!=(3,) or not np.isfinite(K).all()
@@ -16,6 +16,13 @@ class Projection:
         right=np.cross([0.,0.,1.],g)
         right/=np.linalg.norm(right)
         axes=np.stack([right,np.cross(g,right),g],axis=1)
+        self.lens = None
+        if distortion is not None:
+            import cv2
+            d = np.asarray(distortion, dtype=float)
+            if d.shape != (8,) or not np.isfinite(d).all():
+                raise ValueError("invalid RGB distortion coefficients")
+            self.lens = (cv2.undistortPoints, K, d)
         self.rays=np.linalg.inv(K).T@axes
         self.height=height
         self.focus=float(K[1,1])
@@ -42,12 +49,21 @@ class Projection:
         z=self.focus/scale
         if not .4<z<12:
             return None
-        ray=root_u*self.rays[0]+self.rays[2]
-        pelvis=ray+root_v*self.rays[1]
+        if self.lens is None:
+            ray=root_u*self.rays[0]+self.rays[2]
+            pelvis=ray+root_v*self.rays[1]
+            low=ray+y2*self.rays[1]
+            high=ray+y1*self.rays[1]
+        else:
+            # Only rectify the three XY rays. Leave the detector, HMR2 and B inputs untouched.
+            undistort, K, d = self.lens
+            pixels = np.array([[root_u, root_v], [root_u, y2], [root_u, y1]], dtype=float)
+            pixels = undistort(pixels.reshape(3, 1, 2), K, d, P=K).reshape(3, 2)
+            if not np.isfinite(pixels).all():
+                return None
+            pelvis, low, high = pixels @ self.rays[:2] + self.rays[2]
         if pelvis[1]<.1:
             return None
-        low=ray+y2*self.rays[1]
-        high=ray+y1*self.rays[1]
         # During clipping or bad ground intersections, fall back to the
         # pose-derived range. Horizontal borders do not invalidate depth.
         ground=-self.height/low[2] if low[2]<-.035 and y2<H-1 else z
@@ -63,8 +79,8 @@ class TokenXY(Projection):
     mode = 'hmr2'
     uses_visual = True
 
-    def __init__(self, intrinsic, up, height, size, *, affine, bias, geometric, tau):
-        super().__init__(intrinsic,up,height,size)
+    def __init__(self, intrinsic, up, height, size, *, affine, bias, geometric, tau, distortion=None):
+        super().__init__(intrinsic, up, height, size, distortion=distortion)
         self.affine=np.asarray(affine,dtype=float)
         self.bias=np.asarray(bias,dtype=float)
         self.geo=np.asarray(geometric,dtype=float)

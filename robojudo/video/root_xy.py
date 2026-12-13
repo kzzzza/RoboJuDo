@@ -36,7 +36,7 @@ def configured(path=None):
             if set(w.files) != {"affine","bias","geometric","tau"}:
                 raise ValueError("unexpected HMR2 readout payload")
             return TokenXY(obj["intrinsic"], obj["up"], obj["height_m"],
-                           obj["image_size"], **dict(w))
+                           obj["image_size"], distortion=obj.get("distortion"), **dict(w))
     w = np.load(io.BytesIO(payload), allow_pickle=False)
     if schema == "rgb-bfm-box-displacement-v1":
         return BoxDisplacement(obj["intrinsic"], obj["up"], obj["height_m"],

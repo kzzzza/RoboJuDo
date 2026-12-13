@@ -67,7 +67,7 @@ class AzureKinectRGB:
             raise RuntimeError(f"Azure Kinect {self.device_index} unavailable; found {count} device(s)")
         if sdk.k4a_device_open(self.device_index, byref(self.device)) != 0:
             raise RuntimeError(f"Cannot open Azure Kinect {self.device_index}")
-        config = _DeviceConfig()
+        self.config = config = _DeviceConfig()
         config.color_format = 3  # K4A_IMAGE_FORMAT_COLOR_BGRA32
         config.color_resolution = 1  # K4A_COLOR_RESOLUTION_720P
         config.depth_mode = 2  # K4A_DEPTH_MODE_NFOV_UNBINNED; proven camera configuration

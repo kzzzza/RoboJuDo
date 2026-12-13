@@ -128,6 +128,16 @@ class TrialCli(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             child.assert_not_called()
 
+    def test_xy_rotation_mismatch_before_spawn(self):
+        self.config.write_text('{"camera_rotate": 180}')
+        args = ["demo", "--variant", "teacher", "--no-preview", "--xy-config", str(self.config)]
+        with patch.object(sys, "argv", args), patch("subprocess.Popen") as child, \
+             redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            self.camera.main()
+        self.assertIn("--camera-rotate", err.getvalue())
+        child.assert_not_called()
+        self.capture(self.camera, [*args[1:], "--camera-rotate", "180"])
+
     def test_batch_variants(self):
         batch = script("run_ufo_video_experiments")
         commands = self.capture(batch, ["--variants", "tcn", "teacher", *self.vision, *self.trace])

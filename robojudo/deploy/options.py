@@ -1,4 +1,5 @@
 """Shared vision and control options for UFO launchers."""
+import json
 from pathlib import Path
 
 
@@ -44,6 +45,15 @@ def validate_trial_arguments(args, parser):
             parser.error("Teacher options require the teacher variant and RGB inference")
         if args.xy_config is not None and not Path(args.xy_config).is_file():
             parser.error(f"--xy-config file not found: {args.xy_config}")
+        if args.xy_config is not None and getattr(args, "camera", None) is not None:
+            try:
+                config = json.loads(Path(args.xy_config).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                parser.error(f"Invalid --xy-config: {error}")
+            if not isinstance(config, dict):
+                parser.error("--xy-config must contain a JSON object")
+            if config.get("camera_rotate", args.camera_rotate) != args.camera_rotate:
+                parser.error("--camera-rotate must match the XY calibration")
     if getattr(args, "yaw_blend", None) is not None and args.policy_version != "c-full4":
         parser.error("--yaw-blend requires --policy-version c-full4")
     if args.trace_dir and Path(args.trace_dir).exists() and not Path(args.trace_dir).is_dir():
