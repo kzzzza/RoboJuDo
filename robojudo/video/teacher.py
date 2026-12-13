@@ -21,6 +21,8 @@ class TeacherDecoderB:
 
     def __init__(self, bundle, device):
         import torch
+        from .root_xy import configured
+        self.root_xy = configured()
         self.velocity = velocity_options()
         bundle.verify()
         self.bundle, self.device = bundle, device
@@ -43,13 +45,15 @@ class TeacherDecoderB:
         logging.getLogger(__name__).info("Teacher realtime: Decoder -> raw state -> B; contact/IK disabled")
 
     def reset(self):
+        if getattr(self, "root_xy", None) is not None:
+            self.root_xy.reset()
         self.motion_history = deque(maxlen=self.WINDOW)
         self.pose_age = deque(maxlen=self.WINDOW)
         self.capture_history = deque(maxlen=self.WINDOW)
         self.last_index = None
         self.last_state = None
 
-    def compute(self, u, sample_time, *, captured_at=None):
+    def compute(self, u, sample_time, *, captured_at=None, box=None, image_size=None, visual=None):
         import torch
 
         u = torch.as_tensor(u, device=self.device, dtype=torch.float32)
@@ -58,6 +62,14 @@ class TeacherDecoderB:
         if not np.isfinite(sample_time) or abs(sample_time * 30 - round(sample_time * 30)) > 1e-5:
             raise ValueError("Teacher requires a 30 Hz sample timestamp")
         index = round(sample_time * 30)
+        token_xy = getattr(getattr(self, "root_xy", None), "uses_visual", False)
+        if token_xy:
+            xy_stamp = sample_time if captured_at is None else float(captured_at)
+            if (not np.isfinite(xy_stamp) or
+                    (self.root_xy.stamp is not None and xy_stamp <= self.root_xy.stamp)):
+                raise ValueError("non-increasing XY capture time")
+            if visual is not None and tuple(visual.shape) != (1024,):
+                raise ValueError("expected one HMR2 image token")
         if self.velocity.get("valid_dt"):
             stamp = sample_time if captured_at is None else float(captured_at)
             if (not np.isfinite(stamp) or
@@ -74,6 +86,9 @@ class TeacherDecoderB:
                 or not np.isclose(np.linalg.norm(quat), 1, atol=1e-3)):
             raise ValueError("Invalid teacher raw pose")
         decoded = time.monotonic()
+        if (getattr(self, "root_xy", None) is not None
+                and not np.array_equal(image_size, self.root_xy.size)):
+            raise ValueError("image size differs from XY calibration")
         pose = (motion[:3].copy(), quat.copy(), motion[9:].copy())
         # B requires temporal velocities. Keep past emitted raw poses immutable;
         # do not re-decode/revise the previous 49 poses with today's TCAM window.
@@ -108,10 +123,21 @@ class TeacherDecoderB:
         z = self.backward.encode(obs[-1:], privileged[-1:])[0].copy()
         if z.shape != (256,) or not np.isfinite(z).all() or not np.isclose(np.linalg.norm(z), 16, atol=1e-3):
             raise ValueError("Invalid teacher latent reference")
-        self.last_state = dict(root_position=position[-1].copy(), root_quaternion=quaternion[-1].copy(),
+        # Readout only. A camera correction before FK changes B's velocity
+        # inputs and produced a fall in replay. Never write it into history.
+        reference = position[-1].copy()
+        if token_xy:
+            reference[:2] = self.root_xy.update(reference, box, xy_stamp, visual=visual)
+        elif getattr(self, "root_xy", None) is not None:
+            reference[:2] = self.root_xy.update(reference, box, sample_time)
+        self.last_state = dict(root_position=reference.copy(), root_quaternion=quaternion[-1].copy(),
                                dof=dof[-1].copy(), state=obs[-1].copy(), privileged_state=privileged[-1].copy())
+        if getattr(self, "root_xy", None) is not None:
+            self.last_state["xy_readout"] = self.root_xy.mode
+            self.last_state["xy_disabled"] = self.root_xy.disabled
+            self.last_state["xy_bad_frames"] = self.root_xy.bad_frames
         self.timings.append((decoded - began, time.monotonic() - decoded))
-        return z, position[-1].copy(), quaternion[-1].copy()
+        return z, reference, quaternion[-1].copy()
 
 
 class TeacherWorkerMixin:
@@ -120,6 +146,11 @@ class TeacherWorkerMixin:
     CONTEXT_STRIDE = 4
 
     def process(self, source, *, finalize=True, on_frame=None):
+        # VisionBackend.finish() uses an empty tuple for the EOF-only call.
+        eof_only = isinstance(source, tuple) and not source
+        if finalize and not eof_only and getattr(self.head, "root_xy", None) is not None:
+            # The ordinary offline loader backfills prior frames using a future box.
+            raise ValueError("XY calibration requires live capture or live replay")
         for batch in super().process(source, finalize=finalize, on_frame=on_frame):
             publisher = getattr(self, "reference_publisher", None)
             if publisher is not None:
@@ -135,7 +166,10 @@ class TeacherWorkerMixin:
 
     def _warm_head(self):
         self.head.reset()
-        self.head.compute(self.torch.zeros(1024, device=self.device), 0.)
+        opts = {}
+        if getattr(self.head, "root_xy", None) is not None:
+            opts["image_size"] = self.head.root_xy.size
+        self.head.compute(self.torch.zeros(1024, device=self.device), 0., **opts)
         self.head.timings.pop()
         self.head.reset()
 
@@ -155,6 +189,9 @@ class TeacherWorkerMixin:
             # These are internal history slots; only the real latest sample is sent.
             for i in range(index - self.WINDOW + 1, index):
                 self._append(Sample(i, frame.index, i / 30., frame.captured_at, feature))
+        if getattr(self.head, "root_xy", None) is not None:
+            self._xy_image_size = (frame.rgb.shape[1], frame.rgb.shape[0])
+            self._xy_box = self.detected_box
         return FastVisionWorker._consume(self, frame, feature)
 
     def _remember_context(self):
@@ -181,11 +218,14 @@ class TeacherWorkerMixin:
         self.tcam_seconds.append(time.monotonic() - began)
         began = time.monotonic()
         sample = self.samples[-1]
+        opts = {}
         if getattr(self.head, "velocity", {}).get("valid_dt"):
-            z, position, quaternion = self.head.compute(
-                u[-1], sample.sample_time, captured_at=sample.captured_at)
-        else:
-            z, position, quaternion = self.head.compute(u[-1], sample.sample_time)
+            opts["captured_at"] = sample.captured_at
+        if getattr(self.head, "root_xy", None) is not None:
+            opts.update(box=self._xy_box, image_size=self._xy_image_size)
+            if getattr(self.head.root_xy, "uses_visual", False):
+                opts.update(visual=sample.feature, captured_at=sample.captured_at)
+        z, position, quaternion = self.head.compute(u[-1], sample.sample_time, **opts)
         self.backend_seconds.append(time.monotonic() - began)
         from . import ufo_trace as trace
         if trace.enabled and getattr(self.head, "timings", None):
@@ -215,6 +255,9 @@ class TeacherWorkerMixin:
                        teacher_head_dtype="torch.float32", teacher_B_provider="CPUExecutionProvider",
                        teacher_contact_enabled=False, teacher_ik_enabled=False, teacher_postprocess="none",
                        teacher_source=str(self.bundle.ROOT), output_stride="latest processed image")
+        if getattr(self.head, "root_xy", None) is not None:
+            metrics.update(teacher_postprocess="fixed_camera_xy_readout_only",
+                           teacher_xy_disabled=self.head.root_xy.disabled)
         if getattr(self.head, "velocity", None):
             metrics["teacher_velocity"] = dict(self.head.velocity)
         if self.head.timings:

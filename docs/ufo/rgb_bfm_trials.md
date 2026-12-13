@@ -1,4 +1,4 @@
-# RGB-BFM 一、二阶段候选使用说明
+# RGB-BFM 仿真对照 · Teacher 位置、速度和 C_full4
 
 供服务器仿真及版本审查使用。部署参考是 `feature/ufo-video-workstation-dds` 的 `3761e091ff154dc89b1f8e9017b61e0b0815b225`。目标是给实时 Teacher 和 C_full4 selected16000 提供可独立比较的输入处理和时序诊断。无需替换模型或重做 TensorRT 缓存。未完成硬件验证，不自动启用。
 
@@ -12,14 +12,77 @@
 | `RGB_BFM_TEACHER_JOINT` | `0` | `1` 将末行的 29 个关节速度从倒数第二个区间移至最新区间 |
 | `RGB_BFM_TEACHER_VALID_DT` | `0` | `1` 在 30 Hz 窗口中识别跨帧保持，用真实采集时刻或视频 PTS 算有效区间斜率，覆盖线速度、角速度与关节速度。与前两项分别控制 |
 | `RGB_BFM_YAW` | `full` | `full` 沿用完整 C，`mid` 用方向中点，`adaptive` 按当前航向误差和参考转动量调节 |
+| `RGB_BFM_XY_CONFIG` | 未设置 | Teacher 固定机位 XY 读出，指定机位 JSON 的绝对路径。只影响位置参考 |
 | `UFO_TRACE_DIR` | 未设置 | 预建的绝对路径，每次只记录一组视觉进程和控制进程，使用新目录 |
 
 ~~~bash
 # 返回原始模型和输入路径，关闭诊断
-unset RGB_BFM_TEACHER_ANGULAR RGB_BFM_TEACHER_JOINT RGB_BFM_TEACHER_VALID_DT RGB_BFM_YAW UFO_TRACE_DIR
+unset RGB_BFM_TEACHER_ANGULAR RGB_BFM_TEACHER_JOINT RGB_BFM_TEACHER_VALID_DT RGB_BFM_YAW UFO_TRACE_DIR RGB_BFM_XY_CONFIG
 ~~~
 
-## 配对实验
+## HMR2 水平位置参考
+
+仅显式指定 `--variant teacher` 时可用。模型复用当前图像的 HMR2 特征和人体框，在 FK/B 编码完成后修正根参考的水平位置。相同帧、相同速度开关下，开关 XY 不改变 z、根高度、四元数或关节角。C_full4 沿用原控制输入，比较结果时要分开看参考与机器人轨迹。本分支不包含将新 XY 写回 FK/B 的仿真干预。
+
+### 准备实际机位
+
+在仓库根目录使用已有视觉环境。把另行取得的 `token.npz` 放在 `.local/xy/`，模型与相机标定均不提交 Git。按实际相机修改 `.local/xy/camera.json`，以下是字段模板，使用前须将所有 null 替换为标定数值。
+
+~~~json
+{
+  "schema": "rgb-bfm-hmr2-xy-v1",
+  "coefficients": "token.npz",
+  "sha256": "8debf00c2e6250b0fc98f9b6a593f341c4b722ec6878b8d69f2ab720a31f4451",
+  "image_size": [null, null],
+  "intrinsic": [[null, 0, null], [0, null, null], [0, 0, 1]],
+  "up": [null, null, null],
+  "height_m": null
+}
+~~~
+
+- image_size 按宽、高填写，intrinsic 的四个空位依次为 fx、cx、fy、cy，单位为像素。标定须匹配进入检测器的实际画面，包括旋转、去畸变和裁剪。读出模块不会自行校正镜头畸变。首帧会校验尺寸。
+- up 是世界竖直向上方向在相机系中的单位向量，相机正轴依次指向画面右方、下方和镜头前方。height_m 为光心到水平地面的垂直距离，单位米。固定单机位、单人全身、画面不镜像。改变机位或视角后需复核标定。
+- 首帧锚定原始解码位置。按人体位移的 0.8 倍估计相机水平面上向右、远离镜头的位移。不能作为机器人自身里程计。靠近起点的小幅前后运动受滤波抑制。长时间遮挡后重新锚定会丢失期间的位移。
+
+### 开关对照与录制
+
+先运行上面的回退命令，保留相同的摄像头、模型包、动作和时钟。以下 Bash 示例用 k4a 0，其他设备请沿用原有相机参数。每行启动命令独立运行，结束一次再启动下一次。
+
+~~~bash
+export PYTHONPATH=.
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+xy="$PWD/.local/xy/camera.json"
+# 只检查视觉运行环境、权重与配置，不打开相机和控制连接
+RGB_BFM_XY_CONFIG="$xy" .venv-video/bin/python scripts/run_ufo_video_source.py \
+  --variant teacher --camera 0 --camera-backend k4a --vision-profile low-latency --check-runtime
+
+demo=(.venv/bin/python scripts/run_ufo_camera_demo.py --policy-version c-full4 \
+  --variant teacher --with-amo --camera-backend k4a --camera 0 \
+  --vision-profile low-latency --display-ref --record)
+# A 原始参考
+"${demo[@]}"
+# B 仅改变水平参考
+RGB_BFM_XY_CONFIG="$xy" "${demo[@]}"
+# C 仅开启第一阶段速度修正
+RGB_BFM_TEACHER_ANGULAR=1 RGB_BFM_TEACHER_JOINT=1 "${demo[@]}"
+# D 保持 C 的速度修正并开启水平参考
+RGB_BFM_TEACHER_ANGULAR=1 RGB_BFM_TEACHER_JOINT=1 RGB_BFM_XY_CONFIG="$xy" "${demo[@]}"
+~~~
+
+对比 A/B 和 C/D。另测 VALID_DT 或 YAW 时每次只改变一个选项。保留默认完整 C 作为对照。环境变量写在命令前，只作用于该次启动。
+
+- 查看参考窗的 `XY hmr2` 和 `vision_metrics.json` 的 `teacher_postprocess`，启用时为 `fixed_camera_xy_readout_only`。同时打开参考显示与录制，可在 `decoder_reference.jsonl` 查看 xy_readout、xy_disabled、xy_bad_frames，在 `frames.jsonl` 对照参考与仿真位置。外层漏检先保持整包或触发流重置，内部坏观测计数不等于漏检总数。
+- 视频对照应使用与该相机标定匹配的原始画面和全新输出目录。以下入口以实时方式回放并记录根参考与 z，无需启动机器人进程。常规离线文件模式会向前回填检测框，开启 XY 时会被拒绝。
+
+~~~bash
+RGB_BFM_XY_CONFIG="$xy" .venv-video/bin/python scripts/benchmark_ufo_vision.py \
+  --video "$video" --variant teacher --vision-profile low-latency --emit-root \
+  --output-dir ".local/xy/replay-$(date +%s)"
+~~~
+
+先将 `video` 设为视频路径。查看 `packets.json`、`metrics.json` 和 `z.npy`，按 source_frame_id 匹配有效帧。实时时钟下可能跳帧，两次运行的数组不一定等长。
+
+## 速度与航向配对实验
 
 从同一基线依次单开 ANGULAR、单开 JOINT、两者同时开启。保持两者开启再单独切换 VALID_DT。比较 C 强度时保持输入路径相同。所有实验复用相同视频、采样时刻、起始姿态和扰动，记录每次开关组合。保留原始误差、跌倒、漏帧和重复帧。
 
