@@ -1,6 +1,8 @@
 # 4060 相机仿真实验
 
-在 RoboJuDo 根目录运行。沿用[现有 Teacher、C_full4 和加速缓存](ufo/environment.md)。**只有 XY 需要额外模型**，把单独取得的 `token.npz` 放到 `.local/xy/token.npz`。不测 XY 可跳过标定。
+在 RoboJuDo 根目录运行。沿用[现有 Teacher、C_full4 和加速缓存](ufo/environment.md)。
+
+**仅测试 XY 时需要额外模型。** 从[南京大学网盘下载 token.npz](https://box.nju.edu.cn/f/ff85ff3d69ee4bed8885/)，保存到 `.local/xy/token.npz`。不测 XY 可跳过标定。
 
 ## 1. Azure Kinect DK 标定
 
