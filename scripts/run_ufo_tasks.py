@@ -40,6 +40,14 @@ def parse(argv=None):
     p.add_argument('--feedback',choices=['h','truth','shadow'],default='h')
     p.add_argument('--yaw',action=argparse.BooleanOptionalAction,default=True)
     p.add_argument('--clock',action='store_true')
+    p.add_argument('--input',choices=['joystick','mouse','keyboard'],
+                   help='interactive simulation, automatically opens the task window')
+    p.add_argument('--viewer',action='store_true',help='explicitly request the live --input window')
+    p.add_argument('--joystick-id',type=int,choices=range(16),help='GLFW device ID (0-15)')
+    p.add_argument('--joystick-axes',type=int,nargs=3,metavar=('Y','X','TURN'),
+                   help='zero-based raw axes for an unmapped stick, negative is forward/left/CCW')
+    p.add_argument('--replay-input',type=Path,metavar='RUN',
+                   help='replay a completed live run with the same --input, without opening a window')
     p.add_argument('--target',type=float,nargs=2)
     p.add_argument('--switch',type=float,nargs=3,action='append',metavar=('TIME','X','Y'))
     p.add_argument('--left',type=float,nargs=3)
@@ -70,7 +78,31 @@ def parse(argv=None):
         a.h_release=a.asset_root/'g1_h'
         a.meshes=a.asset_root/'g1_h/meshes'
     a.sides=tuple(k for k in ('left','right') if getattr(a,k) is not None)
-    if a.task=='walk':
+    if (a.joystick_id is not None or a.joystick_axes) and a.input!='joystick':
+        p.error('joystick options require --input joystick')
+    if a.joystick_axes and (min(a.joystick_axes)<0 or len(set(a.joystick_axes))!=3):
+        p.error('choose three distinct non-negative joystick axes')
+    if a.viewer and (not a.input or a.replay_input):
+        p.error('--viewer requires an interactive --input session')
+    if a.replay_input and (not a.input or a.seconds is not None):
+        p.error('replay needs --input and uses the recorded duration')
+    if a.input:
+        if a.sides or a.csv or a.target or a.switch:
+            p.error('interactive commands cannot be combined with preset targets')
+        if a.task=='walk':
+            if a.hands or a.joints:
+                p.error('walking and hand tasks are separate')
+            a.target=a.start
+        else:
+            if a.input=='joystick':
+                p.error('hand accepts --input mouse or keyboard')
+            a.hands=a.hands or 'both'
+            a.sides=('left','right') if a.hands=='both' else (a.hands,)
+        if not a.replay_input:
+            a.viewer=a.clock=True
+        if a.seconds is None:
+            a.seconds=300.
+    elif a.task=='walk':
         if a.target is None or a.sides or a.hands or a.csv or a.joints:
             p.error('walk requires --target X Y and no hand options')
     else:

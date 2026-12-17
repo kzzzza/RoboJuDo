@@ -44,6 +44,9 @@ class Replay:
         for key in ("task", "model", "feedback"):
             check(request[key] == stats[key], f"Metadata mismatch for {key}")
         self.name = stats["model"]
+        self.mode = request.get("input")
+        self.input_path = directory / "input.jsonl"
+        check(self.mode == stats.get("input_mode"), "Input mode mismatch")
         self.walk = stats["task"] == "walk"
         check(stats["task"] in ("walk", "hand"), "Unexpected task")
         sides = tuple(request["sides"])
@@ -65,12 +68,14 @@ class Replay:
         check(np.allclose(np.linalg.norm(roots, axis=1), 1., atol=1e-6), "Invalid WXYZ pose")
 
         # Recorded qpos[i] is the measured result after applying goal[i].
+        self.free=stats.get("walk_metric")=="free"
         if self.walk:
             level = np.full((n, 1), 0.025)
             self.target = np.c_[self.goal, level][:, None, :]
             self.path = np.c_[self.pose[:, :2], level][:, None, :]
-            error = np.linalg.norm(self.pose[-1, :2] - self.goal[-1]) * 100
-            expected = stats["end_cm"]
+            reference = self.initial[:2] if self.free else self.goal[-1]
+            error = np.linalg.norm(self.pose[-1, :2] - reference) * 100
+            expected = stats["displacement_cm" if self.free else "end_cm"]
         else:
             self.target = self.goal.copy()
             self.path = np.empty_like(measured)
@@ -90,14 +95,24 @@ class Replay:
             error = 100 * np.sqrt(np.mean(np.sum((self.path - self.target) ** 2, axis=2), axis=0))
             expected = stats["rms_cm"]
         check(np.allclose(error, expected, atol=1e-6, rtol=0.), "Recorded tracking metric mismatch")
-        print(f"{self.name}: {n} frames, {frame}, {'end' if self.walk else 'RMS'} cm = "
+        print(f"{self.name}: {n} frames, {frame}, {'displacement' if self.free else 'end' if self.walk else 'RMS'} cm = "
               f"{np.round(error, 3)}, motion_ok={stats['motion_ok']}")
 
     def require_match(self, other):
         check(self.contract == other.contract, "Task, sides, frame, yaw or feedback differs")
         check(np.allclose(self.initial, other.initial, atol=1e-6, rtol=0.), "Initial poses differ")
-        check(self.goal.shape == other.goal.shape and
-              np.allclose(self.goal, other.goal, atol=1e-6, rtol=0.), "Goals or durations differ")
+        check(self.mode == other.mode and self.goal.shape == other.goal.shape, "Input or duration differs")
+        if self.mode is None:
+            check(np.allclose(self.goal, other.goal, atol=1e-6, rtol=0.), "Different preset targets")
+        else:
+            # The display arrow and brake anchor depend on each robot's measured pose.
+            # Pair live runs by the inputs, never by the resulting closed-loop references.
+            with self.input_path.open() as first, other.input_path.open() as second:
+                for tick in range(len(self.goal)):
+                    a, b = json.loads(first.readline()), json.loads(second.readline())
+                    check(a["tick"] == b["tick"] == tick and a["command"] == b["command"],
+                          f"Different operator input at tick {tick}")
+                check(not first.readline() and not second.readline(), "Extra input ticks")
 
 
 def add(scene, xyz, color, radius, end=None, label=""):

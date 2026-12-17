@@ -50,15 +50,27 @@ class Simulator:
         start=self.home(a)
         loop=TaskLoop(self,start,a)
         try:
-            goals=targets(loop,a)
+            live=None
+            if a.input:
+                from .live_session import Interaction, load_inputs
+                commands=load_inputs(a) if a.replay_input else None
+                n=len(commands) if commands is not None else ticks(a.seconds)
+                goals=np.zeros((n,2) if loop.walk else (n,len(a.sides),3))
+                live=Interaction(a,loop,commands)
+            else:
+                goals=targets(loop,a)
             trace={}
             try:
-                return episode(self,loop,goals,a,out,trace)
-            except Exception:
+                return episode(self,loop,goals,a,out,trace,live)
+            except (Exception,KeyboardInterrupt):
                 # The partial file is diagnostic only. It can contain a partially sampled tick.
-                np.savez(out/'partial.npz',initial=start,goal=goals,
+                saved=goals if live is None else goals[:len(trace.get('qpos',()))]
+                np.savez(out/'partial.npz',initial=start,goal=saved,
                          **{key:np.asarray(values) for key,values in trace.items()})
                 raise
+            finally:
+                if live is not None:
+                    live.close()
         finally:
             loop.close()
 
@@ -92,7 +104,7 @@ def targets(loop,a):
     return hand.move([getattr(a,side) for side in a.sides],a.seconds,a.hold)
 
 
-def episode(sim,c,goals,a,out,rec):
+def episode(sim,c,goals,a,out,rec,live=None):
     m=sim.model
     d,scratch=mj.MjData(m),mj.MjData(m)
     d.qpos[:]=c.start
@@ -112,14 +124,30 @@ def episode(sim,c,goals,a,out,rec):
     for _ in range(4):
         sim.actor.actor.run(None,{'actor_obs':np.zeros((1,721),np.float32)})
     start=time.perf_counter()
+    deadline=start
+    if live:
+        rec.update(yaw_reference=[],velocity_command=[])
     sensor_ms=[]
     for i,g in enumerate(goals):
-        deadline=start+i*.02
+        if not live:
+            deadline=start+i*.02
+        elif i:
+            # Never issue a burst of catch-up commands after a scheduler stall.
+            deadline=max(deadline+.02,ti+.02)
         if a.clock and deadline>time.perf_counter():
             time.sleep(max(0.,deadline-time.perf_counter()))
         ti=time.perf_counter()
         oracle=None if a.feedback=='h' else (d.qpos[:3].copy(),(scratch if i else d).xmat[sim.pelvis].reshape(3,3).copy())
+        if live:
+            current=live.step(i,oracle)
+            if current is None:
+                goals=goals[:i]
+                break
+            g[:]=current
         z,u=c.command(g,oracle=oracle)
+        if live:
+            rec['yaw_reference'].append(c.actor.command_yaw)
+            rec['velocity_command'].append(np.r_[c.walk.cmd,c.walk.omega] if c.walk else np.zeros(3))
         control=time.perf_counter()-ti
         sensors=0.
         for j in range(20):
@@ -178,6 +206,14 @@ def episode(sim,c,goals,a,out,rec):
             rec['velocity'].append(c.origin@c.info['v'])
             rec['h_rotation'].append(c.origin@c.info['R'])
             rec['h_status'].append([c.info[k] for k in ('valid','status','lost')])
+        if live:
+            live.show(d.qpos,g)
+            if fall is not None or nonfoot or longest>=80:
+                live.reason='physics_stop'
+                goals=goals[:i+1]
+                break
+    if not len(goals):
+        raise RuntimeError('Window closed before the first control tick')
     rec={k:np.asarray(v) for k,v in rec.items()}
     if rec['qpos'].shape != (len(goals),36):
         raise RuntimeError('truncated trajectory')
@@ -205,6 +241,17 @@ def episode(sim,c,goals,a,out,rec):
                                compute_p95_s=float(np.percentile(compute,95)),compute_p99_s=timing*.001,
                                compute_max_s=float(compute.max()),overrun_count=int(sum(compute>.02)),
                                compute_p95_scope='all task cycles, including sensor processing, excluding simulation')
+    free_walk=False
+    if live:
+        row.update(input_mode=a.input,exit_reason=live.reason,brake_ticks=live.stops,
+                   input_replay=not live.interactive)
+        free_walk=bool(c.walk and not c.walk.pointing)
+        if c.walk:
+            row['walk_metric']='free' if free_walk else 'waypoint'
+            row['displacement_cm']=float(100*np.linalg.norm(q[-1,:2]-c.start[:2]))
+        if live.interactive:
+            row['wall_hz']=count/(end-start)
+            row['timing_ok']=bool(row['timing_ok'] and row['wall_hz']>=49.)
     if c.info is not None:
         delta=rec['estimate'][:,:2]-q[:,:2]
         rms=lambda e:float(np.sqrt(np.mean(np.sum(e**2,axis=-1))))
@@ -212,12 +259,20 @@ def episode(sim,c,goals,a,out,rec):
                    h_vel_rmse=rms(rec['velocity'][:,:2]-rec['qvel'][:,:2]),
                    h_rpe_1s_cm=100*rms(delta[50:]-delta[:-50]) if count>50 else None,
                    invalid_samples=int(sum(~rec['h_valid'])))
-    if c.walk:
+    if free_walk:
+        # The velocity arrow is for display, not a requested landing point.
+        row.update(end_xy=q[-1,:2].tolist())
+        ok=ok and limits==0
+    elif c.walk:
         final=np.vstack((c.start[:2],q[:,:2]))[-51:]
         err=np.linalg.norm(final-goals[-1],axis=1)
         span=np.linalg.norm(final[:,None]-final[None,:],axis=-1).max()
         ok=ok and err.max()<=.15 and span<=.08 and limits==0
+        if live:
+            ok=ok and count>=50 and np.all(goals[-50:]==goals[-1])
         cuts=list(1+np.flatnonzero(np.any(goals[1:]!=goals[:-1],axis=1)))+[count]
+        if live:
+            cuts=[count]
         row['segment_end_cm']=[float(100*np.linalg.norm(q[idx-1,:2]-goals[idx-1])) for idx in cuts]
         row.update(end_cm=float(err[-1]*100),worst_cm=float(err.max()*100),span_cm=float(span*100),
                    end_xy=q[-1,:2].tolist())

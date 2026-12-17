@@ -27,7 +27,43 @@ tar -xzf ../roboh_assets.tar.gz -C ../rj-tasks
 
 若使用新机器，请先按[部署环境](environment.md)准备控制环境。此任务无需摄像头或视觉进程。H 动态库保留构建机的搜索路径，换机后需通过上面的二进制接口测试。S4 回归使用 Python 3.10，原笔记本基线为 Python 3.11，尚未在笔记本复测。
 
-## 同目标比较
+## 实时交互
+
+接好电脑手柄，保持摇杆回中，在有图形桌面的终端启动。一次运行一种任务。以下命令默认 H 闭环，换 `--model stable` 即可使用原底座。
+
+```bash
+.venv/bin/python scripts/run_ufo_tasks.py walk --input joystick --model 192m --asset-root ../rj-tasks/assets
+.venv/bin/python scripts/run_ufo_tasks.py walk --input mouse --model 192m --asset-root ../rj-tasks/assets
+.venv/bin/python scripts/run_ufo_tasks.py hand --input mouse --model 192m --asset-root ../rj-tasks/assets
+```
+
+`--input` 自动打开窗口并按时钟运行，可显式加 `--viewer`。用 `--seconds` 限制仿真时长，默认及上限均为 300 秒。**空格停止当前移动或保持掌心，Esc 退出并保存**。右键拖动旋转视角。焦点丢失或超过 200 ms 没收到新输入会取消当前指令，松键、回中后继续。手柄断开会终止本次仿真。
+
+| 入口 | 操作 |
+|---|---|
+| `walk --input joystick` | 左摇杆前后、横移，右摇杆左右转向。松杆减速，按住 RB 加速，B 刹停。金色箭头表示请求速度 |
+| `walk --input mouse` | 左键点击地面给出世界系目标，再点一次可改点。金色为目标，青色为真值，紫色为估计位置 |
+| `walk --input keyboard` | W/S 前后、A/D 左右、Q/E 左转和右转 |
+| `hand --input mouse` | 初始选左掌。1/2/3 选左掌、右掌或双掌。左键拖动平移，滚轮调深度，也支持下面的键盘操作 |
+| `hand --input keyboard` | W/S 前后、A/D 左右、Q 降 E 升。1/2/3 选手，R 平滑复位 |
+
+手部为站立掌心位置控制，默认躯干坐标系。可加 `--hands left` 或 `--hands right` 固定单手，或 `--frame world` 切到世界系。单掌限速 0.25 m/s，距起始点最多 18 cm。因初始肘部接近躯干，朝内最多移动 1 cm。出现 LIMIT 时往回移动或按 R。行走与掌心控制分开运行。
+
+默认选择首个 GLFW 标准手柄。可用 `--joystick-id 0` 指定设备。无标准映射的摇杆需按设备轴号追加 `--joystick-axes 1 0 2`，依次为前后、横移和转向，索引从 0 起，负值为前、左和逆时针。原始轴模式只使用三个轴，刹停请按空格。该接口不读取 Unitree 真机遥控通道。
+
+## 用同一段操作比较模型
+
+第一次交互结束后，将命令中的 `run_FIRST` 换成实际运行目录。下例把 192M 的摇杆指令交给稳定版重新仿真。鼠标到点改为 `walk --input mouse`，手部拖动改为 `hand --input mouse`。使用同样的初始姿态、手别和坐标系。回放只读取操作者输入，机器人状态由各自的仿真与反馈重新生成。
+
+```bash
+.venv/bin/python scripts/run_ufo_tasks.py walk --input joystick --model stable --asset-root ../rj-tasks/assets --replay-input .local/camera_demo/run_FIRST
+```
+
+交互会额外写 `viewer.log` 和每控制拍一条的 `input.jsonl`。比较回放时，用下面的 `view_ufo_tasks.py` 指定第一次和重跑的目录。可用 `--clock` 给重跑也启用时钟。时延仅在运行条件一致时对比。
+
+`summary.json` 的 `wall_hz` 是窗口交互期间实测的控制频率。S4 软件渲染测试约 36–45 Hz，未达到 50 Hz。真实手柄和 4060 尚未验证。自由行走看 `displacement_cm` 和轨迹。`walk_metric=waypoint` 时才按末秒到点误差评分。
+
+## 预设目标比较
 
 ```bash
 .venv/bin/python scripts/run_ufo_tasks.py walk --asset-root ../rj-tasks/assets --model stable --feedback h --target 1 0
@@ -50,9 +86,9 @@ tar -xzf ../roboh_assets.tar.gz -C ../rj-tasks
 .venv/bin/python scripts/view_ufo_tasks.py .local/camera_demo/run_STABLE --compare .local/camera_demo/run_192M --meshes ../rj-tasks/assets/g1_h/meshes
 ```
 
-金色为当前目标，青色和紫色为两条实测路径。按 V 切换机器人。无窗口核对可加 `--check-only`。回放要求相同目标、初态、反馈模式和 yaw 开关。
+金色为当前目标，青色和紫色为两条实测路径。按 V 切换机器人。无窗口核对可加 `--check-only`。预设任务对齐目标，交互任务逐拍对齐输入。两者都要求初态、反馈模式、手别及 yaw 开关一致。
 
-## 参数
+## 预设参数
 
 - 默认 `--model stable` 用 LAFAN 和 yaw C16000，`--model 192m` 用新底座及研究版 C14000。各自使用配套的 B 和 Actor，加载时校验哈希。两边都加 `--no-yaw` 可对比裸策略。关闭后稳定版在部分方向出现自接触，仅作诊断。
 - 默认 `--feedback h` 用 200 Hz IMU 与关节驱动 H，每 20 ms 更新控制。仿真假设启动时静止一秒，初始坐标和朝向已知。`shadow` 用仿真真值控制并旁路记录 H，`truth` 仅用真值。H 失效时无真值接管。
@@ -65,4 +101,4 @@ tar -xzf ../roboh_assets.tar.gz -C ../rj-tasks
 
 `tracking_ok` 记录物理达标，`motion_ok` 还要求没有 H 失效控制拍。运动未通过时程序返回 2，运动通过但时延超标时返回 3，均可查看 `execution.npz`。加 `--clock` 检查含仿真和调度的 20 ms 周期。异常中断请看 `failure.txt`，控制途中还会保留 `partial.npz`。
 
-单核仿真中，H 闭环下 14 组到点的平均终点误差为 5.70 / 3.68 cm，10 组掌心的总体 RMS 为 1.43 / 1.50 cm（稳定版 / 192M）。到点再要求 H 无失效控制拍时只通过 5/14 和 6/14。两版都出现 120 秒累计漂移和按时钟运行超时。尚未验证实机与目标笔记本。
+前期单核预设仿真中，H 闭环下 14 组到点的平均终点误差为 5.70 / 3.68 cm，10 组掌心的总体 RMS 为 1.43 / 1.50 cm（稳定版 / 192M）。到点再要求 H 无失效控制拍时只通过 5/14 和 6/14。两版都出现 120 秒累计漂移和按时钟运行超时。尚未验证实机与目标笔记本。

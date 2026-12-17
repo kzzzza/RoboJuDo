@@ -90,8 +90,10 @@ class TaskLoop:
             raise
 
     def packet(self,z):
+        half=.5*getattr(self.walk,'yaw_offset',0.)
+        quat=[np.cos(half),0.,0.,np.sin(half)] if half else [1.,0.,0.,0.]
         return dict(z=z,session_id=1,frame_id=self.k,sample_time=self.k*.02,
-                    root_quaternion=[1.,0.,0.,0.],valid=True,age=0.)
+                    root_quaternion=quat,valid=True,age=0.)
 
     def estimate(self):
         if not self.info or not self.info['valid']:
