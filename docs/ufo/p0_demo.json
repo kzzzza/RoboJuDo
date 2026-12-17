@@ -1,0 +1,11 @@
+[
+  {"action":"goto","x":0.45,"y":0.22,"yaw":60},
+  {"action":"step","dx":0.10},
+  {"action":"posture","height":-0.06,"roll":3,"pitch":5},
+  {"action":"reach","side":"right","frame":"torso","dx":0.025,"dy":-0.045,"dz":0.055,"roll":12},
+  {"action":"stop"},
+  {"action":"walk","vx":0.3,"duration":1},
+  {"action":"reset"},
+  {"action":"reach","side":"left","frame":"world","dx":0.18,"auto_step":true},
+  {"action":"stop"}
+]

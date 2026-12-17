@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>G1 仿真控制台 · RGB-BFM</title>
+<style>
+:root{--ink:#142d38;--gray:#526874;--bg:#edf2f3;--line:#d9e3e6;--panel:#fff;--navy:#112b36;--sea:#08675e;--muted:#d8f1ed;--amber:#f9b050;--red:#bb2736;--mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+h1,h2,p{margin:0} h1{font-size:18px;font-weight:650} h2{font-size:15px} small{font-size:12px}
+b,output,.tabular{font-variant-numeric:tabular-nums}
+button,input,select{border:1px solid #c7d5da;font:inherit;color:inherit;background:#fff;border-radius:7px}
+input,select{width:100%;height:40px;padding:0 9px;margin-top:5px;min-width:0;font-variant-numeric:tabular-nums}
+input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--sea)}
+input:invalid{border-color:var(--red)}
+button{min-height:38px;cursor:pointer;padding:6px 12px;font-weight:600;touch-action:manipulation}
+button:not(:disabled):hover{filter:brightness(.95);border-color:#668a91}
+button:disabled{opacity:.43;cursor:not-allowed}
+:focus-visible{outline:3px solid #ed9226;outline-offset:2px}
+[hidden]{display:none!important}
+.wrap{max-width:1640px;margin:auto;padding:0 clamp(14px,2.5vw,40px)}
+.row{display:flex;align-items:center;gap:10px}
+.between{justify-content:space-between}
+.muted,.help{color:var(--gray);font-size:12px}
+header{background:var(--navy);color:white;position:sticky;top:0;z-index:5}
+header .wrap{min-height:68px;padding-block:10px;flex-wrap:wrap}
+.logo{display:grid;place-items:center;width:35px;height:35px;border-radius:9px;background:#78e4cd;color:#123640}
+.brand{gap:15px}
+.brand small{font:600 13px var(--mono);letter-spacing:.07em}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;background:#244752;color:#bcf5ee;border-radius:5px;font-size:12px;white-space:nowrap}
+#connection::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+#connection{color:#ffce85}
+#connection.live{color:#75e6bf}
+header button{height:40px;padding-inline:14px}
+#reset{background:transparent;color:#e2eef1;border-color:#61818b}
+#stop{background:var(--amber);border-color:transparent;color:#352108}
+#estop{background:#c92f3f;color:white;border-color:#e25460}
+#estop svg,#stop svg{vertical-align:-2px;margin-right:5px}
+.status{display:grid;align-items:center;gap:16px;grid-template-columns:minmax(200px,1.5fr) 1fr 1fr .65fr .7fr;padding:16px 20px;background:#fff;border-radius:12px;border:1px solid var(--line);margin:19px 0 16px}
+.status>div:not(:first-child){border-left:1px solid var(--line);padding-left:18px}
+.status small,.meter dt{color:var(--gray);display:block;margin-bottom:3px}
+.status b{font-size:17px}
+.numeric{font-family:var(--mono);font-weight:600}
+#phase{color:var(--sea)}
+.warn{color:var(--red)!important}
+#detail{display:block;overflow-wrap:anywhere;margin-top:4px;max-height:46px;overflow:auto;white-space:pre-wrap}
+.grid{display:grid;grid-template-columns:minmax(0,1.48fr) minmax(264px,1fr) minmax(342px,1.03fr);gap:16px;align-items:stretch}
+.card{background:var(--panel);border-radius:12px;border:1px solid var(--line);min-width:0;overflow:hidden;box-shadow:0 2px 4px #0e304505}
+.bar{height:52px;padding:0 18px}
+.view{display:flex;flex-direction:column}
+.scene{position:relative;background:#12313f;min-height:300px;flex:1;overflow:hidden}
+.scene canvas{display:block;position:absolute;inset:0;width:100%;height:100%}
+#map{cursor:crosshair;touch-action:manipulation}
+#skeleton{background:#e8eff0}
+.overlay{position:absolute;left:12px;top:12px;color:#d8edf2;font:12px var(--mono);pointer-events:none}
+#mapTools{position:absolute;right:10px;top:10px;display:flex;gap:5px}
+#mapTools button{min-width:31px;min-height:30px;padding:3px 7px;font-size:13px;background:#1c4454;border-color:#436573;color:#dff7fa}
+.key{display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:11px 16px;color:var(--gray);font-size:12px;border-bottom:1px solid var(--line)}
+.key span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:3px;margin-right:5px;background:var(--swatch)}
+.meter{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0;padding:14px 16px}
+.meter div{min-width:0}.meter dt{font-size:12px;white-space:nowrap}
+.meter dd{margin:0;font:600 clamp(15px,1.3vw,21px) var(--mono)}
+.pose{padding:11px 15px 14px;display:grid;gap:6px}
+.pose div{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:12px;color:var(--gray)}
+.pose output{color:var(--ink);font:600 13px var(--mono)}
+.controls{grid-column:3;grid-row:1 / 3;align-self:start}
+.controls .bar{border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:3px;background:#e8eeef;border-radius:8px;padding:4px;margin:16px 16px 0}
+.tabs button{padding:6px 2px;font-size:13px;flex:1;background:transparent;min-height:34px;border:0;color:#4a606a}
+.tabs .active{background:white;color:var(--sea);box-shadow:0 1px 4px #1233}
+.sheet{padding:16px 18px 18px}
+.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;margin:12px 0}
+.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+label{font-size:13px;color:#344e5a;display:block}
+.inline{display:flex;gap:8px;align-items:center;min-height:38px}
+form+form{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+.help{line-height:1.65;margin-bottom:10px}
+.primary{width:100%;font-size:14px;color:white;background:var(--sea);border:1px solid var(--sea);min-height:42px;margin-top:5px}
+.light{background:#e3f3ef;border-color:#b9ded7;color:#095d55}
+#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}
+#pad button{background:#f5f8f9;color:#234650;min-height:56px;user-select:none;-webkit-user-select:none;touch-action:none}
+#pad .brake{color:#8a4a12;background:#fff3dc;border-color:#eccb9c}
+#pad button.held{background:var(--sea);color:white}
+#pad span{display:block;font:20px/1 var(--mono);margin-bottom:4px}
+#pad .none{display:none}
+#notice{margin:0 16px 16px;padding:10px 12px;background:#e8f4f1;color:#0b6258;border-radius:7px;font-size:13px;overflow-wrap:anywhere}
+#notice.warn{background:#fff0ed}
+.log{grid-column:1/3}
+#entries{max-height:168px;overflow:auto}
+.event{display:grid;grid-template-columns:80px 78px 90px 1fr;align-items:baseline;gap:10px;padding:9px 17px;font-size:13px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.event time{font:12px var(--mono);color:#516b76}
+.event strong{font-weight:600;color:var(--sea)}
+footer{display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;padding:14px 0;color:#5c737d;font-size:12px}
+@media(min-width:1500px){.scene{min-height:380px}}
+@media(max-width:1110px){
+  .grid{grid-template-columns:minmax(0,1fr) 358px}
+  .controls{grid-column:2;grid-row:1 / 3}
+  .log{grid-column:1 / 3}
+  .status{gap:10px;padding:12px 14px}
+  .status>div:not(:first-child){padding-left:12px}
+  .status b{font-size:15px}
+  .bodyCard .scene{min-height:250px}.bodyCard{grid-row:2}
+}
+@media(max-width:840px){
+  .brand small{display:none}
+  .grid{grid-template-columns:1fr 325px;gap:11px}
+  .status{grid-template-columns:1.6fr 1.15fr 1fr}
+  .status>div:nth-child(4){border:0;padding:0}
+  .wrap{padding-inline:12px}
+  header .row{gap:8px}
+  .sheet{padding:14px}
+  .tabs{margin:14px 14px 0}
+}
+@media(max-width:715px){
+  .grid{display:flex;flex-direction:column}
+  .mapCard{order:1}.controls{order:2;width:100%}.bodyCard{order:3}.log{order:4}
+  header .wrap{min-height:0;padding-block:7px}
+  h1{font-size:16px}.logo{width:29px;height:29px}
+  header button{height:36px;min-height:36px;padding-inline:12px}
+  .safety{flex:1;justify-content:flex-end}
+  .status{grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+  .status>div:nth-child(4){border:0;padding:0}
+  .status>div:nth-child(3){border:0!important;padding-left:0!important}
+  .status>div:first-child{grid-column:1/3}
+  .status>div:nth-child(2n){border:0;padding-left:0}
+  .scene{min-height:264px}
+  .event{grid-template-columns:65px 1fr 76px;gap:4px;padding:7px 13px}
+  .event span:last-child{grid-column:1/4}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row between">
+    <div class="row brand">
+      <div class="logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/></svg></div>
+      <small>RGB-BFM</small><h1>G1 仿真控制台</h1>
+      <span class="tag" id="connection" role="status">连接中</span>
+    </div>
+    <div class="row safety">
+      <button id="reset" title="重新初始化仿真">重置</button>
+      <button id="stop" title="安全刹停，快捷键 Esc"><svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><rect width="4" height="14" x="1"/><rect width="4" height="14" x="9"/></svg>刹停</button>
+      <button id="estop" title="闭锁当前仿真，重置后恢复"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5 1h6l4 4v6l-4 4H5l-4-4V5z" stroke="currentColor" stroke-width="1.7"/><path d="M8 4.8v4M8 11v.4" stroke="currentColor" stroke-width="2"/></svg>急停闭锁</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section class="status" aria-label="仿真状态">
+    <div><small id="job">当前任务</small><b id="phase">等待仿真状态</b><span class="muted" id="detail"></span></div>
+    <div><small>控制模型</small><b id="model">—</b></div>
+    <div><small>位姿反馈</small><b id="feedback">—</b></div>
+    <div><small>控制频率 · Hz</small><b id="hz" class="numeric">—</b></div>
+    <div><small>控制 P99 · ms</small><b id="latency" class="numeric">—</b></div>
+  </section>
+  <div class="grid">
+    <section class="card view mapCard">
+      <div class="row between bar"><h2>平面轨迹</h2><span class="muted">点击选点，确认后移动</span></div>
+      <div class="scene">
+        <canvas id="map" aria-label="世界系平面图，X 向前，Y 向左。也可以在到点面板输入坐标。"></canvas>
+        <span class="overlay" id="scale"></span>
+        <div id="mapTools">
+          <button id="zoomIn" aria-label="放大地图">＋</button><button id="zoomOut" aria-label="缩小地图">−</button>
+          <button id="center">居中</button>
+        </div>
+      </div>
+      <div class="key"><span style="--swatch:#148e86">轨迹</span><span style="--swatch:#4283c3">当前位置</span><span style="--swatch:#e9a023">执行目标</span><span style="--swatch:#9182cc">待确认</span></div>
+      <dl class="meter">
+        <div><dt>前向 X · m</dt><dd id="x">—</dd></div>
+        <div><dt>侧向 Y · m</dt><dd id="y">—</dd></div>
+        <div><dt>航向 · °</dt><dd id="yaw">—</dd></div>
+      </dl>
+    </section>
+    <section class="card view bodyCard">
+      <div class="row between bar"><h2>机器人姿态</h2><span class="muted">仿真连杆</span></div>
+      <div class="scene"><canvas id="skeleton" aria-label="当前机器人连杆姿态"></canvas></div>
+      <div class="pose">
+        <div>基座高度 · m<output id="z">—</output></div>
+        <div>横滚 / 俯仰 · °<output id="tilt">—</output></div>
+        <div>左掌 XYZ · m<output id="left">—</output></div>
+        <div>右掌 XYZ · m<output id="right">—</output></div>
+      </div>
+    </section>
+    <section class="card controls" aria-label="机器人控制">
+      <div class="row between bar"><h2>运动控制</h2><span class="muted">Esc 刹停</span></div>
+      <nav class="tabs" aria-label="选择控制类型">
+        <button data-tab="walk" class="active">行走</button><button data-tab="goto">到点</button>
+        <button data-tab="posture">躯干</button><button data-tab="reach">末端</button>
+        <button data-tab="fb" hidden>FB</button>
+      </nav>
+      <div class="sheet" id="walk">
+        <label>操作方式<select id="mode"><option value="timed">单击定时行走</option><option value="hold">持续按住，松开刹停</option></select></label>
+        <div id="pad">
+          <button data-dir="0,0,1"><span>↶</span>左转</button>
+          <button data-dir="1,0,0"><span>↑</span>前进</button>
+          <button data-dir="0,0,-1"><span>↷</span>右转</button>
+          <button data-dir="0,1,0"><span>←</span>左移</button>
+          <button id="brake" class="brake">刹停</button>
+          <button data-dir="0,-1,0"><span>→</span>右移</button>
+          <button data-dir="-1,1,0"><span>↙</span>左后</button>
+          <button data-dir="-1,0,0"><span>↓</span>后退</button>
+          <button data-dir="-1,-1,0"><span>↘</span>右后</button>
+        </div>
+        <div class="fields">
+          <label>行速 m/s<input id="speed" type="number" min="0.01" max=".5" value=".25" step="any" required></label>
+          <label>转速 °/s<input id="rate" type="number" min="1" max="45" value="20" step="any" required></label>
+          <label>时长 s<input id="duration" type="number" min=".1" max="2" value=".5" step="any" required></label>
+        </div>
+        <p class="help" id="walkHint">本体系速度，侧移上限 0.4 m/s。单击执行一次，最长 2 秒。</p>
+        <form data-action="step">
+          <strong>小步微调</strong>
+          <div class="fields">
+            <label>前后 cm<input type="number" name="dx" min="-50" max="50" step="any" required value="5"></label>
+            <label>左右 cm<input type="number" name="dy" min="-50" max="50" step="any" required value="0"></label>
+            <label>转角 °<input type="number" name="dyaw" min="-90" max="90" step="any" required value="0"></label>
+          </div>
+          <button type="submit" class="primary">执行微调</button>
+        </form>
+      </div>
+      <div class="sheet" id="goto" hidden>
+        <form data-action="goto">
+          <p class="help">世界系目标。前方为 +X，左侧为 +Y。角度按逆时针增加。仅限启动原点 3 m 内平地，无避障。</p>
+          <div class="fields two">
+            <label>前向 X · m<input name="x" id="gx" type="number" step="any" required></label>
+            <label>侧向 Y · m<input name="y" id="gy" type="number" step="any" required></label>
+          </div>
+          <label>目标航向 · °<input type="number" name="yaw" min="-180" max="180" step="any" placeholder="可选，−180 至 180"></label>
+          <div class="fields two"><button type="button" id="here">当前位置</button><button type="reset">清除选点</button></div>
+          <button type="submit" class="primary">确认前往</button>
+        </form>
+      </div>
+      <div class="sheet" id="posture" hidden>
+        <form data-action="posture">
+          <p class="help">以直立高度为基准，降低量最大 12 cm。横滚和俯仰目标均为角度。</p>
+          <label>降低量 · cm<input name="height" type="number" min="0" max="12" required step="any" value="5"></label>
+          <div class="fields two">
+            <label>横滚 · °<input name="roll" type="number" min="-8" max="8" required step="any" value="0"></label>
+            <label>俯仰 · °<input name="pitch" type="number" min="-12" max="12" required step="any" value="0"></label>
+          </div>
+          <button type="submit" class="primary">调整躯干</button>
+          <button type="button" class="primary light" id="upright" data-action="upright">恢复直立</button>
+        </form>
+      </div>
+      <div class="sheet" id="reach" hidden>
+        <form data-action="reach">
+          <p class="help">相对当前掌心的增量。前、左、上为正。目标需在有效工作空间内。</p>
+          <div class="fields two">
+            <label>控制对象<select name="side"><option value="left">左手</option><option value="right">右手</option><option value="both">双手</option></select></label>
+            <label>参考系<select name="frame" id="frame"><option value="torso">躯干系</option><option value="world">世界系</option></select></label>
+          </div>
+          <div class="fields">
+            <label>前后 cm<input name="dx" type="number" min="-35" max="35" required step="any" value="0"></label>
+            <label>左右 cm<input name="dy" type="number" min="-35" max="35" required step="any" value="0"></label>
+            <label>上下 cm<input name="dz" type="number" min="-35" max="35" required step="any" value="5"></label>
+            <label>横滚 °<input name="roll" type="number" min="-30" max="30" required step="any" value="0"></label>
+            <label>俯仰 °<input name="pitch" type="number" min="-30" max="30" required step="any" value="0"></label>
+            <label>偏航 °<input name="yaw" type="number" min="-30" max="30" required step="any" value="0"></label>
+          </div>
+          <label class="inline"><input type="checkbox" id="autoStep" disabled>允许自动补步（仅世界系）</label>
+          <button type="submit" class="primary">移动掌心</button>
+        </form>
+      </div>
+      <div class="sheet" id="fb" hidden>
+        <form data-action="fb">
+          <p class="help warn"><strong>仅仿真诊断，存在自碰或反向风险。</strong></p>
+          <label>任务<select id="fbName" name="name" required></select></label>
+          <label>时长 · s<input name="duration" type="number" min=".2" max="2" value="1" required step="any"></label>
+          <button type="submit" class="primary">运行任务</button>
+        </form>
+      </div>
+      <div role="status" id="notice">正在连接仿真器</div>
+    </section>
+    <section class="card log">
+      <div class="row between bar"><h2>执行记录</h2><span class="muted">仿真时间 <output id="clock">—</output> s</span></div>
+      <div id="entries"></div>
+    </section>
+  </div>
+  <footer><span>MuJoCo 仿真 · 未连接真实机器人</span><span>轨迹为平面投影，画面不表示障碍物或可通行区域。</span></footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const all = selector => Array.from(document.querySelectorAll(selector));
+const text = (id,value) => { if ($(id).textContent !== String(value)) $(id).textContent=String(value); };
+const fmt = (v,n=2) => Number.isFinite(v) ? v.toFixed(n) : '—';
+const vec = (p,n=2) => Array.isArray(p) && p.length >= n && p.slice(0,n).every(Number.isFinite);
+const actions = {goto:'到点',walk:'行走',reach:'末端',step:'微调',posture:'躯干',fb:'FB',stop:'刹停',estop:'急停闭锁',reset:'重置'};
+const phases = {BOOTING:'初始化中',IDLE:'待命',RUNNING:'执行中',SUCCEEDED:'已完成',STOPPED:'已停止',FAILED:'执行失败',FAULT:'故障闭锁',UNREACHABLE:'目标不可达',TIMED_OUT:'超时'};
+const warnPhases = new Set(['FAILED','FAULT','UNREACHABLE','TIMED_OUT']);
+const controls = all('button[data-dir], button[type=submit], #upright');
+let state={}, live=false, lastUpdate=0, selected=null, holding=null, pending=false, generation=0, locked=false;
+let resetTimer=null, logKey='', fbKey='', zoom=1, mapCenter=[0,0], toWorld=null;
+function notify(msg,warn=false){
+  text('notice',msg);
+  $('notice').classList.toggle('warn',warn);
+}
+function allowed(){
+  return live && performance.now()-lastUpdate < 800 && state.valid === true && !!state.token &&
+    Object.hasOwn(phases,state.phase) && !['FAULT','BOOTING'].includes(state.phase) && !locked;
+}
+function interlock(){
+  const blocked=!allowed();
+  if (holding && blocked) release();
+  for(const b of controls) {
+    b.disabled=blocked || (pending && b!==holding?.button);
+  }
+  $('here').disabled=blocked || !vec(state.position);
+  $('reset').disabled=!live || !state.token || pending;
+  for(const b of [$('stop'),$('estop'),$('brake')]) b.disabled=!state.token;
+}
+function tab(name){
+  if(holding) release();
+  for(const b of all('button[data-tab]')){
+    const active=b.dataset.tab===name;
+    b.classList.toggle('active',active);
+    b.setAttribute('aria-pressed',active);
+    $(b.dataset.tab).hidden=!active;
+  }
+  draw();
+}
+for(const b of all('button[data-tab]')) b.onclick=()=>tab(b.dataset.tab);
+function cancelReset(){
+  clearTimeout(resetTimer);resetTimer=null;text('reset','重置');
+}
+async function send(body, opts={}){
+  const safe=['stop','estop','reset'].includes(body.action);
+  if(!state.token || (!safe && (!allowed() || pending))) return;
+  if(holding && !opts.repeat) endHold();
+  if(body.action!=='reset') cancelReset();
+  const current=++generation;
+  pending=true;
+  if(body.action==='estop') locked=true;
+  interlock();
+  const signal=new AbortController();
+  const timer=setTimeout(()=>signal.abort(),1200);
+  try {
+    const r=await fetch('/api/command',{method:'POST',cache:'no-store',redirect:'error',
+      headers:{'Content-Type':'application/json','X-Control-Token':state.token},
+      signal:signal.signal,body:JSON.stringify(body),keepalive:['stop','estop'].includes(body.action)});
+    const value=await r.json();
+    if(!r.ok || value.error) throw new Error(value.error || '指令被拒绝');
+    if(current!==generation) return;
+    if(body.action==='reset'){
+      locked=false;
+      selected=null;
+      mapCenter=[0,0];
+      $('goto').querySelector('form').reset();
+    }
+    if(body.action==='goto') selected=null;
+    if(!opts.quiet) notify('已提交 '+actions[body.action]+(value.id!=null?' · #'+value.id:'')+'，请查看执行状态');
+  } catch(e) {
+    if(current===generation){
+      const msg=e.name==='AbortError'?'请求超时，请核对状态':e.message;
+      if(holding) release(true);
+      notify(msg,true);
+    }
+  } finally {
+    clearTimeout(timer);
+    if(current===generation) {pending=false;interlock();}
+  }
+}
+const stop=()=>send({action:'stop'});
+$('stop').onclick=$('brake').onclick=stop;
+$('estop').onclick=()=>send({action:'estop'});
+$('reset').onclick=()=>{
+  if(resetTimer){cancelReset();send({action:'reset'});return;}
+  text('reset','确认重置');
+  resetTimer=setTimeout(cancelReset,3000);
+};
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && !e.repeat){e.preventDefault();stop();}
+});
+function walkBody(b){
+  for(const n of ['speed','rate','duration']){
+    if(!$(n).reportValidity()) return null;
+  }
+  const [i,j,k]=b.dataset.dir.split(',').map(Number);
+  const velocity=$('speed').valueAsNumber/Math.max(Math.hypot(i,j),1);
+  return {action:'walk',vx:i*velocity,vy:j*Math.min(velocity,.4),
+    yaw_rate:k*$('rate').valueAsNumber,duration:$('mode').value==='hold' ? .45 : $('duration').valueAsNumber};
+}
+function endHold(){
+  if(!holding) return;
+  clearInterval(holding.timer);
+  holding.button.classList.remove('held');
+  holding=null;
+}
+function release(quiet=false){
+  if(!holding) return;
+  endHold();send({action:'stop'},{quiet});
+}
+function press(b, pointer, key){
+  if(holding || pending || !allowed()) return;
+  const body=walkBody(b);
+  if(!body) return;
+  b.classList.add('held');
+  holding={button:b,pointer,key,timer:setInterval(()=>{
+    if(!allowed()) release();
+    else if(!pending) send(body,{repeat:true,quiet:true});
+  },220)};
+  send(body,{repeat:true});
+}
+for(const b of all('button[data-dir]')){
+  b.onclick=()=>{
+    if($('mode').value==='timed'){
+      const body=walkBody(b);
+      if(body) send(body);
+    }
+  };
+  b.onpointerdown=e=>{
+    if($('mode').value==='hold' && e.isPrimary && e.button===0){
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      press(b,e.pointerId,null);
+    }
+  };
+  b.onlostpointercapture=e=>{if(holding?.pointer===e.pointerId)release();};
+  b.onkeydown=e=>{
+    if($('mode').value==='hold' && [' ','Enter'].includes(e.key)){
+      e.preventDefault();if(!e.repeat)press(b,null,e.key);
+    }
+  };
+  b.onblur=()=>{if(holding?.button===b && holding.key)release();};
+}
+for(const type of ['pointerup','pointercancel']) window.addEventListener(type,e=>{
+  if(holding?.pointer===e.pointerId) release();
+});
+window.addEventListener('keyup',e=>{if(holding?.key===e.key)release();});
+for(const type of ['blur','pagehide']) window.addEventListener(type,()=>release());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release();});
+$('mode').onchange=()=>{
+  release();
+  const hold=$('mode').value==='hold';
+  $('duration').disabled=hold;
+  text('walkHint',hold?'按住方向键持续行走，松开或失焦刹停。侧移上限 0.4 m/s。':'本体系速度，侧移上限 0.4 m/s。单击执行一次，最长 2 秒。');
+};
+$('frame').onchange=()=>{
+  $('autoStep').disabled=$('frame').value!=='world';
+  if($('autoStep').disabled)$('autoStep').checked=false;
+};
+$('upright').onclick=()=>send({action:'posture',height:0,roll:0,pitch:0});
+for(const form of all('form[data-action]')){
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(!form.reportValidity()) return;
+    const body={action:form.dataset.action};
+    for(const field of form.elements){
+      if(!field.name)continue;
+      if(field.type==='number'){
+        if(!field.value && !field.required) continue;
+        const unit=['dx','dy','dz'].includes(field.name) ? 100 : field.name==='height' ? -100 : 1;
+        body[field.name]=field.valueAsNumber/unit;
+      }else body[field.name]=field.value;
+    }
+    if(body.action==='reach')body.auto_step=$('autoStep').checked && body.frame==='world';
+    if(body.action==='goto' && Math.hypot(body.x,body.y)>3){
+      notify('请在启动原点 3 m 内选择目标',true);return;
+    }
+    send(body);
+  };
+}
+$('goto').querySelector('form').onreset=()=>{selected=null;draw();};
+function mark(p){
+  $('gx').value=fmt(p[0]);$('gy').value=fmt(p[1]);
+  selected=[$('gx').valueAsNumber,$('gy').valueAsNumber];
+  tab('goto');
+}
+$('gx').oninput=$('gy').oninput=()=>{
+  const p=[$('gx').valueAsNumber,$('gy').valueAsNumber];
+  selected=vec(p)?p:null;
+  draw();
+};
+$('here').onclick=()=>{if(vec(state.position))mark(state.position);};
+$('map').onclick=e=>{
+  if(!toWorld || !live || holding)return;
+  const r=$('map').getBoundingClientRect();
+  mark(toWorld(e.clientX-r.left,e.clientY-r.top));
+  if(window.innerWidth<=715)$('goto').scrollIntoView({block:'nearest'});
+};
+$('zoomIn').onclick=()=>{zoom=Math.min(4,zoom*1.5);draw();};
+$('zoomOut').onclick=()=>{zoom=Math.max(.25,zoom/1.5);draw();};
+$('center').onclick=()=>{mapCenter=vec(state.position)?state.position.slice(0,2):[0,0];draw();};
+function statusUI(){
+  text('connection',live?'已连接':'未连接');
+  $('connection').classList.toggle('live',live);
+  text('job','当前任务'+(state.id?'  #'+state.id+'  '+(actions[state.action]||''):''));
+  text('phase',!live?'连接中断':phases[state.phase]||'等待状态');
+  $('phase').classList.toggle('warn',!live || warnPhases.has(state.phase));
+  text('detail',live?state.detail||'':'数据已失效，请检查仿真服务');
+  text('model',({stable:'UFO · 稳定版','192m':'UFO · 192M'})[state.model]||state.model||'—');
+  const source=({truth:'仿真真值',h:'G1-H'})[state.feedback]||'—';
+  text('feedback',source+(!live?' · 离线':state.valid===true?' · 有效':' · 无效'));
+  $('feedback').classList.toggle('warn',!live || state.valid!==true);
+  text('hz',live?fmt(state.hz,1):'—');
+  text('latency',live?fmt(state.p99_ms,1):'—');
+  $('latency').classList.toggle('warn',live && state.p99_ms>=20);
+  text('clock',fmt(state.time));
+  const p=live && vec(state.position,3)?state.position:[];
+  for(const [i,k] of ['x','y','z'].entries()) text(k,fmt(p[i],3));
+  text('yaw',live?fmt(state.yaw,1):'—');
+  text('tilt',live?fmt(state.roll,1)+' / '+fmt(state.pitch,1):'—');
+  for(const k of ['left','right']){
+    const hand=state.hands?.[k];
+    text(k,live && vec(hand,3)?hand.slice(0,3).map(v=>fmt(v)).join('  '):'—');
+  }
+  const fb=Array.isArray(state.fb)?state.fb.filter(v=>typeof v==='string'&&v):[];
+  if(JSON.stringify(fb)!==fbKey){
+    fbKey=JSON.stringify(fb);
+    const options=fb.map(v=>new Option(v,v));
+    $('fbName').replaceChildren(...options);
+    document.querySelector('[data-tab="fb"]').hidden=!fb.length;
+    if(!fb.length && !$('fb').hidden)tab('walk');
+  }
+  const logs=Array.isArray(state.log)?state.log.slice(-30):[];
+  const key=JSON.stringify(logs);
+  if(logKey!==key){
+    logKey=key;
+    const rows=logs.reverse().map(row=>{
+      const entry=document.createElement('div');
+      entry.className='event';
+      for(const [type,caption] of [['time',fmt(row.time)+' s'],['span','#'+row.id+' '+(actions[row.action]||row.action||'')],
+         ['strong',phases[row.phase]||row.phase],['span',row.detail||'']]){
+        const el=document.createElement(type);
+        if(type==='strong'&&warnPhases.has(row.phase))el.className='warn';
+        el.textContent=caption;entry.append(el);
+      }
+      return entry;
+    });
+    if(!rows.length){
+      const empty=document.createElement('p');
+      empty.className='bar muted row';empty.textContent='暂无任务记录';rows.push(empty);
+    }
+    $('entries').replaceChildren(...rows);
+  }
+  interlock();draw();
+}
+function stale(){
+  if(!live)return;
+  live=false;release(true);
+  notify('连接中断，运动控制已禁用',true);
+  statusUI();
+}
+async function poll(){
+  const start=performance.now();
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),800);
+  try{
+    const response=await fetch('/api/state',{cache:'no-store',redirect:'error',signal:controller.signal});
+    const next=await response.json();
+    if(!response.ok || !next || typeof next.token!=='string' || !next.token)throw new Error('invalid state');
+    const fresh=!live;
+    if(state.token && state.token!==next.token)endHold();
+    state=next;lastUpdate=performance.now();live=true;
+    if(fresh)notify('已连接仿真器，点击地图可选择目标点');
+    statusUI();
+  }catch(e){
+    if(!live){notify('等待仿真服务响应',true);statusUI();}
+    else if(performance.now()-lastUpdate>=800)stale();
+  }finally{
+    clearTimeout(timer);
+    setTimeout(poll,Math.max(0,1000/15-(performance.now()-start)));
+  }
+}
+
+// Keep CSS coordinates independent of the screen's scaling factor.
+function surface(id){
+  const c=$(id), w=c.clientWidth, h=c.clientHeight;
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const width=Math.round(w*dpr), height=Math.round(h*dpr);
+  if(c.width!==width || c.height!==height){c.width=width;c.height=height;}
+  const ctx=c.getContext('2d');
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  ctx.lineCap='round';ctx.lineJoin='round';
+  return {ctx,w,h};
+}
+function path(ctx,points,color,width=1){
+  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();
+  points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+  ctx.stroke();
+}
+function disk(ctx,[x,y],r,color){
+  ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fillStyle=color;ctx.fill();
+}
+function noData({ctx,w,h},msg,color){
+  ctx.fillStyle=color;ctx.font='14px system-ui';ctx.textAlign='center';
+  ctx.fillText(msg,w/2,h/2);ctx.textAlign='left';
+}
+function renderMap(){
+  const chart=surface('map'), {ctx,w,h}=chart;
+  if(!w||!h)return;
+  const scale=Math.min(w,h)*zoom/4, grid=zoom>=2 ? .25 : zoom<.55 ? 1 : .5;
+  text('scale','一格 '+grid+' m');
+  const [cx,cy]=mapCenter;
+  const point=([x,y])=>[w/2-(y-cy)*scale,h/2-(x-cx)*scale];
+  toWorld=(u,v)=>[cx+(h/2-v)/scale,cy+(w/2-u)/scale];
+  const spacing=scale*grid;
+  const [ox,oy]=point([0,0]);
+  for(let x=ox%spacing;x<w;x+=spacing)path(ctx,[[x,0],[x,h]],'#224250');
+  for(let y=oy%spacing;y<h;y+=spacing)path(ctx,[[0,y],[w,y]],'#224250');
+  path(ctx,[[ox,0],[ox,h]],'#446372');
+  path(ctx,[[0,oy],[w,oy]],'#446372');
+  path(ctx,[[22,h-24],[55,h-24],[55,h-57]],'#9dbec7',1.5);
+  path(ctx,[[26,h-28],[22,h-24],[26,h-20]],'#9dbec7',1.5);
+  path(ctx,[[51,h-53],[55,h-57],[59,h-53]],'#9dbec7',1.5);
+  ctx.font='bold 12px monospace';ctx.fillStyle='#d2e4e9';
+  ctx.fillText('+Y',13,h-35);ctx.fillText('+X',65,h-51);
+  if(!live || !vec(state.position)){
+    noData(chart,live?'等待位置反馈':'等待仿真连接','#bcdbde');return;
+  }
+  const pos=point(state.position);
+  if(Array.isArray(state.trail)){
+    path(ctx,state.trail.filter(p=>vec(p)).map(point),'#4cddc3',2.5);
+  }
+  for(const [p,color,dashes] of [[state.goal,'#ffc659',[]],[selected,'#c0acff',[4,4]]]){
+    if(!vec(p))continue;
+    const target=point(p);
+    ctx.setLineDash([5,5]);
+    path(ctx,[pos,target],color,1.5);
+    ctx.setLineDash(dashes);
+    disk(ctx,target,11,color+'26');
+    ctx.lineWidth=2;ctx.strokeStyle=color;ctx.stroke();
+    ctx.setLineDash([]);disk(ctx,target,3,color);
+  }
+  if(pos[0]<0||pos[0]>w||pos[1]<0||pos[1]>h){
+    noData(chart,'位置在图外，点击「居中」','#e1eff2');
+    return;
+  }
+  ctx.save();
+  ctx.translate(...pos);
+  disk(ctx,[0,0],15,'#4eacf744');
+  if(Number.isFinite(state.yaw)){
+    ctx.rotate(-state.yaw*Math.PI/180);
+    path(ctx,[[0,-14],[9,10],[0,6],[-9,10],[0,-14]],'#f3fbff',2);
+    ctx.fillStyle='#579ff2';ctx.fill();
+  }else disk(ctx,[0,0],7,'#579ff2');
+  ctx.restore();
+}
+function renderSkeleton(){
+  const chart=surface('skeleton'), {ctx,w,h}=chart;
+  if(!w||!h)return;
+  const bones=Array.isArray(state.bones)?state.bones.filter(pair=>
+      Array.isArray(pair) && pair.length===2 && pair.every(p=>vec(p,3))):[];
+  if(!live || !bones.length){
+    noData(chart,live?'等待仿真连杆':'等待仿真连接','#526874');return;
+  }
+  // Orthographic view in world coordinates, preserving the reported bone lengths and tilt.
+  const [cx,cy]=vec(state.position)?state.position:bones[0][0];
+  function project([x,y,z]){
+    const a=x-cx,b=y-cy,d=.8*a-.6*b;
+    return [.6*a+.8*b,.24*d-.971*z,d+.247*z];
+  }
+  const coords=bones.map(pair=>pair.map(project));
+  const points=coords.flat();
+  const left=Math.min(-.50,...points.map(p=>p[0]));
+  const right=Math.max(.50,...points.map(p=>p[0]));
+  const top=Math.min(-1.37,...points.map(p=>p[1]));
+  const bottom=Math.max(.14,...points.map(p=>p[1]));
+  const s=Math.min((w-44)/(right-left),(h-36)/(bottom-top));
+  const screen=([u,v])=>[w/2+s*(u-(left+right)/2),h/2+s*(v-(top+bottom)/2)];
+  const ground=(x,y)=>screen(project([cx+x,cy+y,0]));
+  for(let i=-6;i<=6;i++){
+    path(ctx,[ground(i/4,-1.5),ground(i/4,1.5)],'#d2dfe1');
+    path(ctx,[ground(-1.5,i/4),ground(1.5,i/4)],'#d2dfe1');
+  }
+  const width=Math.max(5,Math.min(14,.065*s));
+  const lines=coords.sort(([a,b],[c,d])=>a[2]+b[2]-c[2]-d[2]);
+  for(const pair of lines){
+    const ends=pair.map(screen);
+    path(ctx,ends,'#163747',width+2);
+    path(ctx,ends,pair[0][2]>.1?'#447688':'#2b586b',width);
+    for(const p of ends){
+      disk(ctx,p,width*.69,'#15384a');
+      disk(ctx,p,width*.40,'#69dbc2');
+    }
+  }
+}
+function draw(){renderMap();renderSkeleton();}
+const resize=new ResizeObserver(draw);
+resize.observe($('map'));resize.observe($('skeleton'));
+tab('walk');interlock();
+setInterval(()=>{if(live && performance.now()-lastUpdate>=800)stale();},150);
+poll();
+</script>
+</body>
+</html>
