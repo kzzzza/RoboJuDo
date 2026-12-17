@@ -130,4 +130,9 @@ if __name__ == "__main__":
     parser.add_argument("--release", type=Path)
     args, tail = parser.parse_known_args()
     RELEASE = args.release
+    if RELEASE is not None:
+        import sys
+        sys.path.insert(0, str(PATH.parents[2] / "scripts"))
+        from setup_ufo_tasks import use_task_mujoco
+        use_task_mujoco(require_h=True)
     unittest.main(argv=[__file__, *tail], verbosity=2)

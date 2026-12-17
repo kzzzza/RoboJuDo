@@ -188,6 +188,7 @@ def episode(sim,c,goals,a,out,rec):
     count=len(q)
     time_ms=rec['time_ms']
     p99=lambda x:float(np.percentile(x,99))
+    compute=(time_ms[:,0]+time_ms[:,1])*.001
     timing=p99(time_ms[:,0]+time_ms[:,1])
     ok=fall is None and longest<80 and not nonfoot and not collisions
     row=dict(model=a.model,yaw_step=c.actor.selected_step,actor=c.actor.actor_sha256,
@@ -200,6 +201,10 @@ def episode(sim,c,goals,a,out,rec):
              simulation_p99_ms=p99(time_ms[:,2]),deadline_p99_ms=p99(time_ms[:,3]) if a.clock else None,
              missed=int(sum(time_ms[:,3]>.020*1000)) if a.clock else None,
              timing_ok=timing<20 and (not a.clock or p99(time_ms[:,3])<20))
+    row['control_timing']=dict(configured_hz=50,cycles=count,elapsed_s=end-start,
+                               compute_p95_s=float(np.percentile(compute,95)),compute_p99_s=timing*.001,
+                               compute_max_s=float(compute.max()),overrun_count=int(sum(compute>.02)),
+                               compute_p95_scope='all task cycles, including sensor processing, excluding simulation')
     if c.info is not None:
         delta=rec['estimate'][:,:2]-q[:,:2]
         rms=lambda e:float(np.sqrt(np.mean(np.sum(e**2,axis=-1))))

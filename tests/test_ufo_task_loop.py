@@ -4,6 +4,7 @@ python tests/test_ufo_task_loop.py --asset-root <offline-assets> --out <new-dir>
 The launcher isolates the robot packages from DDS and workstation imports.
 """
 import argparse
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -61,6 +62,22 @@ class TaskLoopTests(unittest.TestCase):
             loop.feed(sample(loop, round(loop.last_raw.timestamp * 200) + 1))
         with self.assertRaises(RuntimeError):
             loop.command(goal)
+
+    def test_camera_demo_layout(self):
+        root = args.out.resolve() / 'repo'
+        with patch.object(cli, 'ROOT', root), patch.object(cli, 'datetime') as now:
+            now.now.return_value.strftime.return_value = '20261217_163000'
+            first = cli._reserve(cli.parse(['walk', '--target', '1', '0']))
+            (first / 'control.log').write_text('baseline')
+            second = cli._reserve(cli.parse(['hand', '--left', '.36', '.18', '.17']))
+            self.assertEqual(first.parent, root / '.local/camera_demo')
+            self.assertRegex(first.name, r'^run_20261217_163000_[0-9]+$')
+            self.assertEqual(second.name, first.name + '_01')
+            self.assertEqual((first / 'control.log').read_text(), 'baseline')
+            third = cli._reserve(cli.parse(['walk', '--target', '1', '0', '--output', 'another']))
+            self.assertEqual(third.parent, root / 'another')
+            with self.assertRaises(FileExistsError):
+                cli._reserve(cli.parse(['walk', '--target', '1', '0', '--out', str(first)]))
 
     def test_no_oracle_in_h(self):
         c, goal = self.session()
@@ -150,7 +167,8 @@ class TaskLoopTests(unittest.TestCase):
         with unsupported({8}), self.assertRaisesRegex(RuntimeError, "support lost during a palm"):
             cli.run(a, self.sim)
         self.assertIn("support lost", (a.out / "failure.txt").read_text())
-        for name in ("summary.json", "execution.npz"):
+        self.assertIn("support lost", (a.out / "control.log").read_text())
+        for name in ("summary.json", "execution.npz", "control_metrics.json"):
             self.assertFalse((a.out / name).exists())
         with np.load(a.out / "partial.npz") as trace:
             self.assertEqual(trace["qpos"].shape, (2, 36))
@@ -167,7 +185,15 @@ class TaskLoopTests(unittest.TestCase):
                 shadow = options(model + "-shadow", feedback="shadow", model=model)
                 sim = self.sim if model == "stable" else cli.Simulator(truth)
                 for a in (truth, shadow):
-                    self.assertEqual(cli.run(a, sim)["steps"], 50)
+                    result = cli.run(a, sim)
+                    self.assertEqual(result["steps"], 50)
+                    metrics = json.loads((a.out / "control_metrics.json").read_text())
+                    self.assertEqual(metrics["policy_steps"], 50)
+                    self.assertEqual(metrics["feedback"], a.feedback)
+                    self.assertEqual(metrics["policy_version"], a.model)
+                    self.assertAlmostEqual(metrics["control_timing"]["compute_p99_s"] * 1000,
+                                           result["control_p99_ms"])
+                    self.assertIn("task=walk", (a.out / "control.log").read_text())
                 with np.load(truth.out / "execution.npz") as x, np.load(shadow.out / "execution.npz") as y:
                     self.assertEqual(x["estimate"].size, 0)
                     self.assertEqual(y["estimate"].shape, (50, 3))

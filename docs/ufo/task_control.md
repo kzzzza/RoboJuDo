@@ -1,37 +1,58 @@
 # UFO 到点和掌心控制对比
 
-从 RoboJuDo 仓库根目录运行。入口只运行 G1 MuJoCo 仿真，不打开 DDS 或连接机器人。原视频和实机启动方式保持不变。每次用新的输出目录。
+在 RoboJuDo 仓库根目录运行。新入口只运行 G1 MuJoCo 仿真，不打开 DDS。原视频、相机和实机入口不变。
 
-## 准备
+## 已装部署基线的电脑
 
-使用独立的 Linux x86-64 环境。G1-H-v1 的动态库需要 glibc ≥ 2.29 和 **MuJoCo 3.8.1**。原部署的 `requirements-control.txt` 锁定 3.4.0，请保留原环境。下面按验证环境的 Python 3.10 和主要依赖单独安装。
+保留原来的 `.venv` 和 `.venv-video`。从其他分支切换时先保存未提交的改动，再执行以下命令。已经在本实验分支时只需 `git pull --ff-only`。
 
 ```bash
-python3.10 -m venv ../rj-tasks-venv
-source ../rj-tasks-venv/bin/activate
-python -m pip install torch==2.7.1 numpy==1.26.4 scipy==1.15.3 onnxruntime==1.23.2 mujoco==3.8.1 'pydantic>=2.12,<3' tqdm
+git fetch origin
+git switch codex/ufo-h-task-control
+git pull --ff-only origin codex/ufo-h-task-control
+.venv/bin/python scripts/setup_ufo_tasks.py
+```
+
+原控制环境使用 MuJoCo 3.4.0。G1-H-v1 动态库需要 Linux x86-64、glibc ≥ 2.29 和 MuJoCo 3.8.1。准备脚本只为本实验安装匹配当前 Python 的 MuJoCo wheel 到 `.local/ufo_tasks/<Python 标记>/mujoco-3.8.1/`，首次需要访问包源。已有兼容版本会复用。脚本可重复运行，无需重装 Torch、视觉环境或重新生成推理缓存。不要在原环境中直接升级 MuJoCo。
+
+首次需单独取得 `roboh_assets.tar.gz`，Git 不含权重和 H。把包放在仓库的上一级目录。已解压的机器跳过解压步骤。保留 `assets/` 下的 `ufo_c_full4/`、`backward_encoder.onnx`、`ufo_192m/assets/` 和 `g1_h/`。先检查包和 H 的加载结果。
+
+```bash
+echo '5abc6dd7e9fbf9ad3f9d1e1014e11b9dc0fdff92c0c33c1877a11273070f51fb  ../roboh_assets.tar.gz' | sha256sum -c -
 mkdir -p ../rj-tasks
 tar -xzf ../roboh_assets.tar.gz -C ../rj-tasks
 (cd ../rj-tasks/assets && sha256sum -c SHA256SUMS)
-python tests/test_g1_h.py --release ../rj-tasks/assets/g1_h
+.venv/bin/python tests/test_g1_h.py --release ../rj-tasks/assets/g1_h
 ```
 
-离线包另行提供，SHA-256 为 `5abc6dd7e9fbf9ad3f9d1e1014e11b9dc0fdff92c0c33c1877a11273070f51fb`。保留 `assets/` 下的 `ufo_c_full4/`、`backward_encoder.onnx`、`ufo_192m/assets/` 和 `g1_h/`（含 meshes）。无需安装状态估计项目。H 的发布库保留构建机器的搜索路径，换机先通过上面的加载检查。
+若使用新机器，请先按[部署环境](environment.md)准备控制环境。此任务无需摄像头或视觉进程。H 动态库保留构建机的搜索路径，换机后需通过上面的二进制接口测试。S4 回归使用 Python 3.10，原笔记本基线为 Python 3.11，尚未在笔记本复测。
 
 ## 同目标比较
 
 ```bash
-python scripts/run_ufo_tasks.py walk --asset-root ../rj-tasks/assets --model stable --feedback h --target 1 0 --out ../rj-tasks/stable
-python scripts/run_ufo_tasks.py walk --asset-root ../rj-tasks/assets --model 192m --feedback h --target 1 0 --out ../rj-tasks/192m
-python scripts/view_ufo_tasks.py ../rj-tasks/stable --compare ../rj-tasks/192m --meshes ../rj-tasks/assets/g1_h/meshes
+.venv/bin/python scripts/run_ufo_tasks.py walk --asset-root ../rj-tasks/assets --model stable --feedback h --target 1 0
+.venv/bin/python scripts/run_ufo_tasks.py walk --asset-root ../rj-tasks/assets --model 192m --feedback h --target 1 0
+.venv/bin/python scripts/run_ufo_tasks.py hand --asset-root ../rj-tasks/assets --model stable --left .36 .18 .17
+.venv/bin/python scripts/run_ufo_tasks.py hand --asset-root ../rj-tasks/assets --model 192m --left .36 .18 .17
 ```
 
-金色为当前目标，青色和紫色为两条实测路径。按 V 切换机器人。无窗口核对可加 `--check-only`。回放要求相同的目标序列、初态、反馈模式和 yaw 开关。
+## 统一日志和回放
+
+任务与基线相机仿真共用 `.local/camera_demo/run_YYYYMMDD_HHMMSS_PID/`，启动会打印 `Logs:` 和绝对路径。每次运行单独建目录，重名自动加序号。若原相机命令自定义了 `--output DIR`，任务命令也传相同参数。相对父目录按仓库根解析。旧 `--out DIR` 仍指向精确的新目录，相对当前工作目录解析，两者不可同时使用。旧日志保留原位。
+
+- `control.log` 记录任务、模型、反馈、MuJoCo 版本、结果或异常。成功完成仿真后，`control_metrics.json` 包含步数、控制计时与任务指标。任务没有视觉帧，不生成视觉日志。
+- `request.json`、`summary.json` 和 `execution.npz` 保存输入、结果与轨迹。任务时延按全程 50 Hz 指令和传感器处理计算，视频时延窗口及跌倒判据不同，不直接横比。
+- 实机的 `.local/workstation_runs/` 和录像的 `output/record/` 保持不变。
+
+把下面的两个占位路径换成对应任务打印的日志目录。
 
 ```bash
-python scripts/run_ufo_tasks.py hand --asset-root ../rj-tasks/assets --model stable --feedback h --frame torso --left .36 .18 .17 --right .33 -.21 .12 --out ../rj-tasks/hands-stable
-python scripts/run_ufo_tasks.py hand --asset-root ../rj-tasks/assets --model 192m --feedback h --frame torso --left .36 .18 .17 --right .33 -.21 .12 --out ../rj-tasks/hands-192m
+.venv/bin/python scripts/view_ufo_tasks.py .local/camera_demo/run_STABLE --compare .local/camera_demo/run_192M --meshes ../rj-tasks/assets/g1_h/meshes
 ```
+
+金色为当前目标，青色和紫色为两条实测路径。按 V 切换机器人。无窗口核对可加 `--check-only`。回放要求相同目标、初态、反馈模式和 yaw 开关。
+
+## 参数
 
 - 默认 `--model stable` 用 LAFAN 和 yaw C16000，`--model 192m` 用新底座及研究版 C14000。各自使用配套的 B 和 Actor，加载时校验哈希。两边都加 `--no-yaw` 可对比裸策略。关闭后稳定版在部分方向出现自接触，仅作诊断。
 - 默认 `--feedback h` 用 200 Hz IMU 与关节驱动 H，每 20 ms 更新控制。仿真假设启动时静止一秒，初始坐标和朝向已知。`shadow` 用仿真真值控制并旁路记录 H，`truth` 仅用真值。H 失效时无真值接管。

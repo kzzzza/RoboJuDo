@@ -12,7 +12,12 @@ import time
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-import mujoco as mj
+if __package__:
+    from .setup_ufo_tasks import use_task_mujoco
+else:
+    from setup_ufo_tasks import use_task_mujoco
+
+mj = use_task_mujoco()
 import numpy as np
 
 XML = Path(__file__).resolve().parents[1] / "assets/robots/g1/g1_ufo_m0.xml"

@@ -1,10 +1,20 @@
 """Run explicit z commands in the RoboJuDo G1 simulator. Never opens a hardware channel."""
 import argparse
 import json
+import os
+import traceback
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import sys
 from pathlib import Path
 from types import ModuleType
 
+if __package__:
+    from .setup_ufo_tasks import use_task_mujoco
+else:
+    from setup_ufo_tasks import use_task_mujoco
+
+mj = use_task_mujoco()
 ROOT = Path(__file__).resolve().parents[1]
 for name in ["robojudo", "robojudo.environment", "robojudo.config", "robojudo.config.g1",
              "robojudo.config.g1.env", "robojudo.config.g1.policy"]:
@@ -24,7 +34,7 @@ from robojudo.tasks.sim import Simulator
 
 
 def parse(argv=None):
-    p=argparse.ArgumentParser(description=__doc__)
+    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument('task',choices=['walk','hand'])
     p.add_argument('--model',choices=['stable','192m'],default='stable')
     p.add_argument('--feedback',choices=['h','truth','shadow'],default='h')
@@ -48,7 +58,10 @@ def parse(argv=None):
     p.add_argument('--new-assets',type=Path,default=ROOT/'.local/ufo_192m/assets')
     p.add_argument('--h-release',type=Path,default=ROOT/'.local/g1_h')
     p.add_argument('--meshes',type=Path)
-    p.add_argument('--out',type=Path,required=True)
+    logs=p.add_mutually_exclusive_group()
+    logs.add_argument('--output',type=Path,default=Path('.local/camera_demo'),
+                      help='parent for a new run directory, relative to the RoboJuDo root')
+    logs.add_argument('--out',type=Path,help='exact new directory, relative to the current directory')
     a=p.parse_args(argv)
     if a.asset_root:
         a.stable_dir=a.asset_root/'ufo_c_full4'
@@ -74,18 +87,48 @@ def parse(argv=None):
     return a
 
 
+def _reserve(a):
+    if a.out is not None:
+        a.out.mkdir(parents=True,exist_ok=False)
+        return a.out
+    root=(ROOT/a.output).resolve()
+    stamp=datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d_%H%M%S')
+    name=f'run_{stamp}_{os.getpid()}'
+    for i in range(1000):
+        path=root/(name if not i else f'{name}_{i:02d}')
+        try:
+            path.mkdir(parents=True,exist_ok=False)
+            return path
+        except FileExistsError:
+            continue
+    raise FileExistsError(f'No free run directory in {root}')
+
+
 def run(a,sim=None):
     if sim and (sim.actor.model_name!=a.model or sim.actor.yaw_enabled!=a.yaw):
         raise ValueError('requested model differs from loaded simulator')
-    a.out.mkdir(parents=True,exist_ok=False)
-    (a.out/'request.json').write_text(json.dumps(vars(a),default=lambda x:x.tolist() if hasattr(x,'tolist') else str(x),indent=2))
-    try:
-        row=(sim or Simulator(a)).run(a,a.out)
-        (a.out/'summary.json').write_text(json.dumps(row,allow_nan=False,indent=2))
-        return row
-    except Exception as e:
-        (a.out/'failure.txt').write_text(repr(e))
-        raise
+    a.out=_reserve(a)
+    print(f'Logs: {a.out.resolve()}',flush=True)
+    with (a.out/'control.log').open('x',encoding='utf-8') as log:
+        print(f'UFO simulation task={a.task} model={a.model} feedback={a.feedback} yaw={a.yaw}',file=log)
+        print(f'MuJoCo {mj.__version__} {mj.__file__}',file=log,flush=True)
+        try:
+            request=json.dumps(vars(a),default=lambda x:x.tolist() if hasattr(x,'tolist') else str(x),indent=2)
+            (a.out/'request.json').write_text(request)
+            if a.feedback!='truth':
+                use_task_mujoco(require_h=True)
+            row=(sim or Simulator(a)).run(a,a.out)
+            text=json.dumps(row,allow_nan=False,indent=2)
+            metrics=dict(row,config='ufo_task_'+a.task,policy_version=a.model,
+                         policy_steps=row['steps'],variant='explicit',fall_step=row['fall'])
+            (a.out/'control_metrics.json').write_text(json.dumps(metrics,allow_nan=False,indent=2)+'\n')
+            (a.out/'summary.json').write_text(text)
+            print(text,file=log)
+            return row
+        except (Exception,KeyboardInterrupt) as e:
+            traceback.print_exc(file=log)
+            (a.out/'failure.txt').write_text(repr(e))
+            raise
 
 
 if __name__=='__main__':
