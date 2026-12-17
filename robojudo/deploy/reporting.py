@@ -27,6 +27,11 @@ def write_video_report(pipeline, cfg, args, cycle_times, started_at, cycle_count
               "produce_to_pd_p50_s": float(np.percentile(produced, 50)) if len(produced) else None,
               "produce_to_pd_p95_s": float(np.percentile(produced, 95)) if len(produced) else None,
               "samples": metrics}
+    if getattr(pipeline, "ufo_only", False):
+        report["unique_latent_frames"] = len({
+            (row["video_session"], row["video_frame"]) for row in metrics if row.get("z_source") == "video"
+        })
+        report["ufo_only"] = True
     if getattr(cfg.policy, "policy_path", None) is not None:
         report["policy_version"] = pipeline.policy_version
         report["policy_path"] = cfg.policy.policy_path

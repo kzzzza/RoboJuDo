@@ -17,6 +17,7 @@ import torch
 from robojudo.environment.utils.g1_dds import DDS_SOURCE_CLOCK
 
 from robojudo.video.cpu_affinity import pin_cpu
+from .h_feedback import HFeedback, UNAVAILABLE
 from .sensor_stream import EstimatorFault, SensorResampler, SensorSample
 from robojudo.estimation.ahrs_math import ahrs, matrix, stationary_initialization
 
@@ -199,7 +200,9 @@ ARRAYS = (
 SNAPSHOT_SIZE = len(HEADER) + sum(item[1] for item in ARRAYS)
 
 
-def _run(directory, raw, commands, shared, started, stop, fault, errors, affinity, max_age_s, sensor_clock):
+def _run(directory, raw, commands, shared, started, stop, fault, errors, affinity, max_age_s, sensor_clock,
+         h_release=None, joint_names=None):
+    h = None
     try:
         if affinity is not None:
             os.sched_setaffinity(0, affinity)
@@ -216,6 +219,8 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
                 )
             )
         engine = SensorEngine(directory)
+        if h_release is not None:
+            h = HFeedback(h_release, joint_names, max_age_s)
         gc.collect()
         gc.disable()
         resampler = SensorResampler(NATIVE_RATES_HZ, variable_rate=sensor_clock == DDS_SOURCE_CLOCK)
@@ -232,6 +237,8 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
                 try:
                     epoch, reset_after = commands.get_nowait()
                     engine.calibrate()
+                    if h is not None:
+                        h.reset()
                 except queue.Empty:
                     break
             for current in resampler.push(sample):
@@ -244,6 +251,8 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
                     )
                 began = time.monotonic()
                 result = engine.step(current)
+                if h is not None:
+                    feedback = h.step(current, result)
                 duration = time.monotonic() - began
                 samples += 1
                 overruns += int(duration > SAMPLE_DT)
@@ -261,6 +270,8 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
                 payload = [result[key] for key in HEADER]
                 for key, _, _ in ARRAYS:
                     payload.extend(result[key].ravel())
+                if h is not None:
+                    payload.extend(feedback)
                 with shared.get_lock():
                     shared[:] = payload
     except KeyboardInterrupt:
@@ -273,16 +284,25 @@ def _run(directory, raw, commands, shared, started, stop, fault, errors, affinit
             pass
         fault.set()
         started.set()
+    finally:
+        if h is not None:
+            h.close()
 
 
 class EstimatorProcess:
-    def __init__(self, directory=None, *, affinity=None, max_age_s=0.02, sensor_clock="tick"):
+    def __init__(self, directory=None, *, affinity=None, max_age_s=0.02, sensor_clock="tick",
+                 h_release=None, joint_names=None):
+        self.h_enabled = h_release is not None
+        if self.h_enabled:
+            if joint_names is None or len(joint_names) != 29 or len(set(joint_names)) != 29:
+                raise EstimatorFault("G1-H requires 29 distinct joint names in sensor packet order")
+            joint_names = tuple(joint_names)
         context = mp.get_context("spawn")
         self.max_age_s = max_age_s
         self.raw, self.commands, self.errors = (
             context.Queue(RAW_SENSOR_BUFFER_CAPACITY), context.Queue(8), context.Queue(1)
         )
-        self.shared = context.Array("d", SNAPSHOT_SIZE)
+        self.shared = context.Array("d", SNAPSHOT_SIZE + (len(UNAVAILABLE) if self.h_enabled else 0))
         self.started, self.stop, self.fault = (context.Event() for _ in range(3))
         self.epoch = 0
         self._error = None
@@ -301,6 +321,8 @@ class EstimatorProcess:
                 affinity,
                 self.max_age_s,
                 sensor_clock,
+                h_release,
+                joint_names,
             ),
             daemon=True,
             name="HeadingAHRS",
@@ -363,7 +385,21 @@ class EstimatorProcess:
             result[key] = values[offset : offset + size].reshape(shape).copy()
             offset += size
         result["age_s"] = clock() - result["received_at"]
-        if require_fresh and not 0 <= result["age_s"] <= self.max_age_s:
+        fresh = 0 <= result["age_s"] <= self.max_age_s
+        if getattr(self, "h_enabled", False):
+            valid, status, lost, *xyv = values[offset:]
+            # Calibration requests advance our epoch before the child sees them.
+            # Never hand back the previous anchor, even to a non-strict reader.
+            current = result["ready"] and result["epoch"] == self.epoch and fresh
+            usable = bool(current and valid and np.isfinite(xyv).all())
+            result.update(
+                h_valid=usable,
+                h_status=int(status) if current else -1,
+                h_lost=int(lost) if current else 0,
+                h_xy=np.array(xyv[:2]) if usable else None,
+                h_vxy=np.array(xyv[2:]) if usable else None,
+            )
+        if require_fresh and not fresh:
             raise EstimatorFault(f"Heading AHRS estimate stale: {result['age_s']:.4f}s")
         return result
 

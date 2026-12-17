@@ -11,6 +11,7 @@ import numpy as np
 from robojudo.controller import Controller, ctrl_registry
 from robojudo.controller.ctrl_cfgs import LatentCtrlCfg
 from robojudo.video.latent_packet import MAX_PACKET_BYTES, VARIANTS, decode_packet
+from robojudo.video import ufo_trace as trace
 from robojudo.video.latent_transport import LatestTcpReceiver
 
 
@@ -83,6 +84,8 @@ class LatentCtrl(Controller):
         return self.visual_reset.request()
 
     def reset(self):
+        self._editable = None
+        self._edit_cutoff = time.monotonic()
         self.play_time = 0.0
         self.ended = False
         self.person_lost = False
@@ -121,12 +124,26 @@ class LatentCtrl(Controller):
             try:
                 item = decode_packet(packet)
             except ValueError:
+                if packet.startswith(b"RZ04") and self._editable is not None:
+                    self.z = self._editable = None
+                    self.root_position = self.root_quaternion = None
                 continue
+            if trace.enabled:
+                trace.packet("receive", item, transport="local")
             if item.variant != self.cfg_ctrl.variant:
                 continue
             if reset and not reset.accept(item):
                 continue
+            if item.qpos is not None:
+                if item.capture_time < self._edit_cutoff or item.produced_time > time.monotonic():
+                    continue
+                # Only extend a hold for the exact previously accepted observation.
+                if item.held and (self._editable is None or item.session_id != self.source_session
+                                  or item.capture_time != self.capture_time
+                                  or item.source_frame_id != self.source_frame_id):
+                    continue
             if item.session_id != self.source_session:
+                self._editable = None
                 self.source_session = item.session_id
                 self.frame_id = -1
                 self.z = None
@@ -137,6 +154,8 @@ class LatentCtrl(Controller):
                     self.ended = True
                 continue
             if item.person_lost:
+                self._editable = None
+                self._edit_cutoff = max(self._edit_cutoff, item.capture_time)
                 self.z = None
                 self.root_position = self.root_quaternion = None
                 self.frame_id = item.sequence
@@ -151,7 +170,12 @@ class LatentCtrl(Controller):
                 # Deliver this state transition before a newer z in the socket.
                 return
             if not np.isclose(np.linalg.norm(item.z), 16.0, atol=1e-3):
+                if item.qpos is not None:
+                    self.z = self._editable = None
+                    self.root_position = self.root_quaternion = None
                 continue
+            self._editable = item if item.qpos is not None else None
+            self._edit_cutoff = max(self._edit_cutoff, item.capture_time)
             self.held = item.held
             self.z = item.z
             self.root_position, self.root_quaternion = item.root_position, item.root_quaternion
@@ -229,7 +253,7 @@ class LatentCtrl(Controller):
             self.z = self.zs[self.frame_id].copy()
             self.ended = self.play_time > float(self.timestamps[-1]) + self.cfg_ctrl.control_dt * 0.5
             return {"z": self.z, "valid": True, "ended": self.ended,
-                    "person_lost": False,
+                    "person_lost": False, "xy_valid": False,
                     "frame_id": self.frame_id, "age": 0.0, "capture_time": None,
                     "produced_time": None, "sample_time": float(self.timestamps[self.frame_id]),
                     "source_frame_id": self.frame_id, "session_id": None}
@@ -249,7 +273,12 @@ class LatentCtrl(Controller):
         if self.tcp_receiver is not None:
             valid = valid and self.tcp_receiver.link_ready()
         reset = getattr(self, 'visual_reset', None)
-        return {"z": self.z.copy() if valid else None, "valid": valid, "ended": self.ended,
+        extra = {"xy_valid": False}
+        edit = getattr(self, "_editable", None)
+        if valid and edit is not None and not self.ended and age <= max_age:
+            extra.update(xy_valid=edit.xy_valid, qpos=edit.qpos.copy(), state=edit.state.copy(),
+                         privileged_state=edit.privileged_state.copy())
+        return {**extra, "z": self.z.copy() if valid else None, "valid": valid, "ended": self.ended,
                 "visual_reset_id": reset.request_id if reset else None,
                 "visual_reset_ready": bool(reset and reset.ready and valid),
                 "person_lost": self.person_lost,

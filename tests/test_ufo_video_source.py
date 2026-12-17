@@ -4,7 +4,7 @@ import importlib.util
 import os
 import sys
 import unittest
-from contextlib import chdir
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,6 +12,17 @@ from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_ufo_video_source.py"
+
+
+@contextmanager
+def chdir(path):
+    """Also run the launcher regressions on the Python 3.10 simulator."""
+    previous = Path.cwd()
+    try:
+        os.chdir(path)
+        yield
+    finally:
+        os.chdir(previous)
 
 
 class CameraStartupTests(unittest.TestCase):

@@ -13,6 +13,7 @@ import robojudo.environment
 from robojudo.config.g1.env.g1_env_cfg import G1_29DoF
 from robojudo.config.g1.env.g1_ufo_m0_env_cfg import G1UfoM0RealEnvCfg
 from robojudo.controller import CtrlManager
+from robojudo.video import ufo_trace as trace
 from robojudo.environment.utils.real_target_guard import RealTargetGuard
 from robojudo.pipeline import Pipeline, pipeline_registry
 from robojudo.pipeline.rl_pipeline import PolicyWrapper
@@ -60,6 +61,7 @@ def reset_amo(wrapper, env_data, last_target=None):
 
 @pipeline_registry.register
 class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
+    ufo_only = False
     stop_before_report = True
     BUTTONS = ("A", "Y", "B", "X", "R2")
 
@@ -69,7 +71,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
         self._clock = clock or time.monotonic
         self._real_mode = not cfg.env.is_sim
         self._video_mode = True
-        if self.device != "cpu" or cfg.policy.freq != 50 or cfg.amo_policy.freq != 50:
+        if self.device != "cpu" or cfg.policy.freq != 50 or (not self.ufo_only and cfg.amo_policy.freq != 50):
             raise ValueError("AMO/UFO control requires CPU policies at 50Hz")
         if self._real_mode and os.environ.get("UFO_REAL_ROBOT_OK") != "1":
             raise RuntimeError("Real UFO/AMO control requires UFO_REAL_ROBOT_OK=1")
@@ -77,15 +79,21 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
             raise RuntimeError("Video Real is disabled")
         self.freq, self.dt = 50, 0.02
         self.profiles = {
-            "AMO": amo_profile(cfg.env.dof, cfg.amo_policy),
             "UFO": merge_dof_cfgs(cfg.env.dof, cfg.policy.action_dof),
         }
-        # Load both models BEFORE releasing the robot's built-in motion control.
+        # Construct and warm every required model before releasing SDK control.
         self.policy = PolicyWrapper(cfg.policy, self.profiles["UFO"], "cpu")
-        self.amo = PolicyWrapper(cfg.amo_policy, self.profiles["AMO"], "cpu")
+        if self.ufo_only:
+            self.profiles["POSE"] = self.profiles["UFO"]
+        else:
+            self.profiles["AMO"] = amo_profile(cfg.env.dof, cfg.amo_policy)
+            self.amo = PolicyWrapper(cfg.amo_policy, self.profiles["AMO"], "cpu")
+        initial = self.profiles["UFO" if self.ufo_only else "AMO"]
         self.env = None
         self.ctrl_manager = None
         try:
+            if self.ufo_only:
+                self._prepare_unified(cfg)
             if self._real_mode and cfg.auto_debug_mode:
                 from robojudo.environment.utils.g1_motion_mode import ensure_debug_mode
 
@@ -101,7 +109,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
                 self.guard = RealTargetGuard(self.env.position_limits, velocity, self.dt, 0.5)
             if not self._real_mode:
                 qpos = self.env.model.qpos0.copy()
-                qpos[-29:] = self.profiles["AMO"].default_pos
+                qpos[-29:] = initial.default_pos
                 self.env.reborn(qpos, np.zeros(self.env.model.nv))
                 self._sim_anchor = self.env.data.qpos[:7].copy()
                 self._sim_supported = getattr(cfg, "sim_initial_support", False)
@@ -115,8 +123,8 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
             self._previous_buttons = dict.fromkeys(self.BUTTONS, False)
             self._keys = set()
             self._last_q = np.asarray(self.env.dof_pos).copy()
-            self._last_kp = np.asarray(self.profiles["AMO"].stiffness).copy()
-            self._last_kd = np.asarray(self.profiles["AMO"].damping).copy()
+            self._last_kp = np.asarray(initial.stiffness).copy()
+            self._last_kd = np.asarray(initial.damping).copy()
             self._last_axes = dict.fromkeys(AXES, 0.0)
             self._neutral_since = None
             self._walking_unlocked = False
@@ -125,17 +133,18 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
             self.mode_samples = deque(maxlen=4096)
             self.events = deque(maxlen=4096)
             self.counts = Counter()
-            self.model_max_s = {"AMO": 0.0, "UFO": 0.0}
+            self.model_max_s = {"UFO": 0.0} if self.ufo_only else {"AMO": 0.0, "UFO": 0.0}
             self.model_times = {name: deque(maxlen=4096) for name in self.model_max_s}
             self.policy.policy.set_tracking_enabled(True)
             for _ in range(10):
                 self.policy.get_action(np.zeros(getattr(self.policy.policy, "observation_dim", 721), dtype=np.float32))
             self.policy.reset()
-            reset_amo(self.amo, self.env.get_data())
-            for _ in range(10):
-                obs, _ = self.amo.get_observation(self.env.get_data(), {})
-                self.amo.get_pd_target(obs)
-            reset_amo(self.amo, self.env.get_data())
+            if not self.ufo_only:
+                reset_amo(self.amo, self.env.get_data())
+                for _ in range(10):
+                    obs, _ = self.amo.get_observation(self.env.get_data(), {})
+                    self.amo.get_pd_target(obs)
+                reset_amo(self.amo, self.env.get_data())
             self._source_play(False)
             self._viewer_status()
         except BaseException:
@@ -154,7 +163,8 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
         self._check_feedback(self.env.get_data())
         self.policy.reset()
         self.policy.policy.set_tracking_enabled(self.real_state in ("TO_UFO", "TRACKING"))
-        reset_amo(self.amo, self.env.get_data(), self._last_q)
+        if not self.ufo_only:
+            reset_amo(self.amo, self.env.get_data(), self._last_q)
 
     def _state(self, state, reason):
         old = self.real_state
@@ -162,7 +172,7 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
         row = dict(at=self._clock(), step=self.timestep, previous=old, state=state, reason=reason)
         self.events.append(row)
         self.counts["transitions"] += 1
-        logger.info("UFO/AMO %s -> %s: %s", old, state, reason)
+        logger.info("%s %s -> %s: %s", "UFO" if self.ufo_only else "UFO/AMO", old, state, reason)
         self._viewer_status()
 
     def _viewer_status(self):
@@ -246,8 +256,12 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
 
     def _ufo_target(self, data, ctrl):
         started = time.monotonic()
+        if trace.enabled:
+            trace.policy("consume", ctrl["LatentCtrl"], at=started, step=self.timestep)
         obs, _ = self.policy.get_observation(data, ctrl)
         target = self.policy.get_pd_target(obs)
+        if trace.enabled:
+            trace.mark("raw", step=self.timestep, q=target.copy())
         self.policy.post_step_callback([])
         self._timing("UFO", started)
         return target
@@ -287,6 +301,9 @@ class UfoAmoPipeline(UfoRuntimeMixin, Pipeline):
         if not self._real_mode:
             target = self.guard.filter(target, self.env.dof_pos)
         self.env.step(target)
+        if trace.enabled and mode == "UFO":
+            trace.policy("command", source, step=self.timestep, q=self.guard.last_command.copy(),
+                         real=self._real_mode)
         self._has_actuated = True
         self._last_q = self.guard.last_command.copy()
         self._last_kp, self._last_kd = kp.copy(), kd.copy()

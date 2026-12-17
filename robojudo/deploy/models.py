@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from importlib import import_module
 import logging
+from pathlib import Path
 from robojudo.video.backends import backend_type
 
 
@@ -36,7 +37,48 @@ def validate_reference(model, variant):
         raise ValueError(f"{model.policy_type} requires reference fields {sorted(missing)}; {variant} cannot provide them")
 
 
+def add_unified_arguments(parser, *, launcher=False):
+    if launcher:
+        parser.add_argument("--ufo-only", action="store_true",
+                            help="One C_full4 UFO Actor for both walking and editable Teacher video")
+    else:
+        parser.add_argument("--backward-path", help="Stable UFO B ONNX used by the Teacher")
+    parser.add_argument("--control-input", choices=("unitree", "keyboard", "joystick"))
+    parser.add_argument("--mouse-hands", action="store_true", help="Enable drag/wheel hand edits")
+    parser.add_argument("--h-release", help="Optional G1-H-v1 directory for video XY feedback")
+
+
+def _has_edits(args):
+    return any(getattr(args, key, None) for key in ("control_input", "mouse_hands", "h_release", "backward_path"))
+
+
+def unified_flags(args, root, *, real):
+    if not args.ufo_only:
+        return [], []
+    packages = (root / args.packages).resolve()
+    path = packages / "original_pipeline/models/ufo_g1/backward_encoder.onnx"
+    source = args.control_input or ("unitree" if real else "keyboard")
+    flags = ["--control-input", source, "--backward-path", str(path)]
+    if args.mouse_hands:
+        flags.append("--mouse-hands")
+    if args.h_release:
+        flags += ["--h-release", str((root / Path(args.h_release).expanduser()).resolve())]
+    return ["--emit-editable"], flags
+
+
 def select_control(args, parser):
+    unified = getattr(args, "ufo_only", False)
+    if unified:
+        if args.with_amo or args.policy_version not in (None, "c-full4") or args.variant not in (None, "teacher"):
+            parser.error("--ufo-only requires Teacher + C_full4 without --with-amo")
+        if args.h_release and not args.xy_config:
+            parser.error("--h-release requires the calibrated token --xy-config for feedback")
+        if args.control_input == "unitree" and not hasattr(args, "net_if"):
+            parser.error("unitree input requires a real G1 DDS workstation")
+        args.policy_version, args.variant = "c-full4", "teacher"
+    elif _has_edits(args):
+        parser.error("manual editing options require --ufo-only")
+    args.policy_version = args.policy_version or "m0"
     model = CONTROL_MODELS[args.policy_version]
     if args.policy_path is not None and not model.supports_policy_path:
         parser.error("--policy-path requires --policy-version c-full4")
@@ -49,13 +91,31 @@ def select_control(args, parser):
         validate_reference(model, args.variant)
     except ValueError as exc:
         parser.error(str(exc))
-    args.with_amo |= model.requires_amo
+    args.with_amo |= model.requires_amo and not unified
     return model
 
 
 def configure_policy_options(cfg, args):
+    if getattr(cfg, "pipeline_type", "") == "UfoUnifiedPipeline":
+        if args.latent_variant not in (None, "teacher"):
+            raise ValueError("Unified control requires an editable Teacher stream")
+        args.latent_variant = "teacher"
+        cfg.control_input = args.control_input or cfg.control_input
+        if cfg.control_input == "unitree" and cfg.env.is_sim:
+            raise ValueError("Unitree input requires real G1 DDS")
+        cfg.mouse_hands = args.mouse_hands
+        cfg.h_release, cfg.backward_path = args.h_release, args.backward_path
+    elif _has_edits(args):
+        raise ValueError("Manual editing requires a unified pipeline configuration")
     policy_type = cfg.policy.policy_type
     model = next((m for m in CONTROL_MODELS.values() if m.policy_type == policy_type), None)
+    yaw_blend = getattr(args, "yaw_blend", None)
+    if yaw_blend is not None:
+        if model is not CONTROL_MODELS["c-full4"]:
+            raise ValueError("--yaw-blend requires a C_full4 configuration")
+        if yaw_blend not in ("full", "mid", "adaptive"):
+            raise ValueError("--yaw-blend must be full, mid or adaptive")
+        cfg.policy.yaw_blend = yaw_blend
     sensor_clock = getattr(args, "sensor_clock", None)
     if sensor_clock is not None:
         if model is None or not model.supports_sensor_clock or not hasattr(cfg.env, "sensor_clock"):

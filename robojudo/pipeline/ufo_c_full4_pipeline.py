@@ -19,6 +19,9 @@ class UfoCFull4Pipeline(UfoHeadingPipeline):
             self.video_metrics[-1].update(
                 **policy.yaw_metrics(),
                 correction_space="z",
+                yaw_blend_mode=policy.yaw_blend.mode,
+                yaw_blend_strength=policy.yaw_blend.strength,
+                yaw_blend_fallbacks=policy.yaw_blend.fallbacks,
                 z_correction_l2=policy.z_correction_l2,
                 corrected_z_norm=float(np.linalg.norm(policy.last_corrected_z)),
                 correction_fallback_count=policy.correction_fallback_count,

@@ -101,3 +101,26 @@ class g1_ufo_video_camera_c_full4(g1_ufo_video_real_workstation_c_full4):
     visual_timeout_s: float = .3
     ctrl: list = [KeyboardCtrlCfg(triggers={}),
                   LatentCtrlCfg(source="socket", variant="tcn-gru", stale_seconds=.3, max_age_seconds=.3)]
+
+
+@cfg_registry.register
+class g1_ufo_video_real_workstation_unified(g1_ufo_video_real_workstation_c_full4):
+    pipeline_type: str = "UfoUnifiedPipeline"
+    do_safety_check: bool = True
+    control_input: str = "unitree"
+    mouse_hands: bool = False
+    h_release: str | None = None
+    backward_path: str | None = None
+    # The new reader decodes the same DDS snapshot as joint feedback (including R2).
+    ctrl: list = [LatentCtrlCfg(source="socket", variant="teacher", stale_seconds=.2, max_age_seconds=.2)]
+
+
+@cfg_registry.register
+class g1_ufo_video_camera_unified(g1_ufo_video_real_workstation_unified):
+    env: G1SensorMujocoEnvCfg = G1SensorMujocoEnvCfg(render=True)
+    auto_debug_mode: bool = False
+    video_real_enabled: bool = False
+    sim_initial_support: bool = True
+    visual_timeout_s: float = .3
+    control_input: str = "keyboard"
+    ctrl: list = [LatentCtrlCfg(source="socket", variant="teacher", stale_seconds=.3, max_age_seconds=.3)]

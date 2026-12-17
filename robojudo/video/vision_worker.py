@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import ufo_trace as trace
 from .latent_packet import ROOT_VARIANTS, encode_packet
 from .vision_source import CameraPreview, LatestFrameSource, camera_frames, replay_video
 
@@ -312,8 +313,13 @@ class VisionWorker:
             if self.first_capture_time is None:
                 self.first_capture_time = frame.captured_at
             began = time.monotonic()
+            if trace.enabled:
+                trace.mark("vision", at=began, frame=frame.index, capture=frame.captured_at)
             feature = self._feature(frame, allow_missing=not finalize)
             self.feature_seconds.append(time.monotonic() - began)
+            if trace.enabled:
+                trace.mark("feature_return", frame=frame.index, capture=frame.captured_at,
+                           found=feature is not None)
             if on_frame is not None and not on_frame(frame, self.detected_box):
                 break
             if feature is None:
@@ -382,13 +388,19 @@ class VisionWorker:
             metrics_path: str | None, output_dir: str | None = None,
             camera_backend: str = "opencv", show_camera: bool = False,
             show_detection_box: bool = False, tcp_host: str | None = None,
-            tcp_port: int = 5541, healthcheck=None, preview=None, live_replay=False, camera_rotation=0, emit_root=False):
+            tcp_port: int = 5541, healthcheck=None, preview=None, live_replay=False, camera_rotation=0,
+            emit_root=False, emit_editable=False):
         if (video is None) == (camera is None):
             raise ValueError("Choose exactly one video or camera source")
         if camera is not None and output_dir:
             raise ValueError("--output-dir records finite videos only; live camera memory must stay bounded")
         if show_detection_box and (video is not None or not show_camera):
             raise ValueError("Detection boxes require a camera preview")
+        if emit_editable:
+            if self.variant != "teacher" or not emit_root:
+                raise ValueError("Editable references require --variant teacher --emit-root")
+            # The offline video path can backfill a missing detection from a future frame.
+            live_replay = True
         if emit_root and (self.variant not in ROOT_VARIANTS or tcp_host is not None):
             raise ValueError("Root packets require a root-capable backend over a local socket")
         raw_source = replay_video(video) if video is not None else camera_frames(
@@ -437,13 +449,21 @@ class VisionWorker:
                             else:
                                 _, position, quaternion = self.last_root_reference
                                 root_fields = dict(root_position=position, root_quaternion=quaternion)
+                        if emit_editable and not person_lost:
+                            root_fields.update(self.editable_fields(sample))
                         packet = encode_packet(self.variant, sample.index, sample.captured_at, z,
                                                eof=eof, session_id=self.session_id,
                                                source_frame_id=sample.source_frame_id,
                                                sample_time=sample.sample_time,
                                                produced_time=time.monotonic(),
                                                person_lost=person_lost, held=sample.held, **root_fields)
+                        if trace.enabled:
+                            from .latent_packet import decode_packet
+                            traced = decode_packet(packet)
+                            trace.packet("ready", traced, at=traced.produced_time)
                         transmit(packet)
+                        if trace.enabled:
+                            trace.packet("enqueue" if network_sender is not None else "send", traced)
                         self.packets_sent += 1
                         sent_at = time.monotonic()
                         if not person_lost and not sample.held and any(value is not None for _, value, _ in batch):
@@ -503,7 +523,7 @@ class VisionWorker:
                     "capture_to_send_p95_s": percentile(self.capture_to_send, 95)}
             if self.variant == "tcn-gru":
                 data["head_dtype"] = str(next(self.head.parameters()).dtype)
-            data["reference_protocol"] = "RZ03" if emit_root else "RZ02"
+            data["reference_protocol"] = "RZ04" if emit_editable else ("RZ03" if emit_root else "RZ02")
             data["update_interval_p50_s"] = percentile(self.send_intervals, 50)
             data["update_interval_p95_s"] = percentile(self.send_intervals, 95)
             data.update(self._extra_metrics())

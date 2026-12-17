@@ -76,7 +76,9 @@ def test_fix_changes_error_features_only_and_zero_is_identical(factory):
 
 
 def test_policy_metrics_sign_and_calibration_reset():
+    from robojudo.policy.yaw_blend import YawBlend
     policy = UfoCFull4Policy.__new__(UfoCFull4Policy)
+    policy.yaw_blend = YawBlend("full")
     policy.reset()
     policy.estimated_yaw = np.deg2rad(10)
     policy.adjust_yaw_fix(np.deg2rad(-10))

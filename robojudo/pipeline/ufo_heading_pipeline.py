@@ -8,6 +8,7 @@ import time
 
 import numpy as np
 
+from robojudo.video import ufo_trace as trace
 from robojudo.video.latent_packet import reference_time
 
 from robojudo.pipeline.ufo_yaw_trim import ManualYawTrimInput
@@ -310,6 +311,8 @@ class UfoHeadingPipeline(UfoAmoPipeline):
 
 
     def step(self, dry_run=False):
+        if trace.enabled and not dry_run:
+            began = time.monotonic()
         buttons = self._previous_buttons.copy()
         self._feedback_valid_cycle = False
         try:
@@ -318,6 +321,11 @@ class UfoHeadingPipeline(UfoAmoPipeline):
             self.env.update()
             data = self.env.get_data()
             self._check_feedback(data)
+            if trace.enabled and not dry_run:
+                snapshot = getattr(self.env, "_cycle_state", None) if self._real_mode else None
+                trace.mark("feedback", step=self.timestep, q=np.asarray(data.dof_pos).copy(),
+                           received_at=getattr(snapshot, "received_at", None),
+                           tick=getattr(snapshot, "tick", None))
             ctrl = self.ctrl_manager.get_ctrl_data(data)
             buttons, axes = self._controls(ctrl)
             if dry_run:
@@ -358,6 +366,8 @@ class UfoHeadingPipeline(UfoAmoPipeline):
                 self.timestep += 1
                 self.counts["cycles"] += 1
                 self.ctrl_manager.post_step_callback({"COMMANDS": []})
+                if trace.enabled:
+                    trace.mark("cycle", start=began, step=self.timestep - 1, state=self.real_state)
 
 
     def safe_stop(self):

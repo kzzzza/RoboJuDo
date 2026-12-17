@@ -15,7 +15,7 @@ import numpy as np
 
 from .sim_recording import ROOT, SOCKET_ENV, REFERENCE_ENV as RECORD_REFERENCE_ENV, _Sender, _json
 
-WINDOW = "Teacher Decoder reference - raw pose"
+WINDOW = "Teacher Decoder reference"
 
 
 class ReferencePublisher:
@@ -35,6 +35,9 @@ class ReferencePublisher:
                                   root_quaternion=np.asarray(state["root_quaternion"]).tolist(),
                                   dof=np.asarray(state["dof"]).tolist(),
                                   source_frame_id=sample.source_frame_id, captured_at=sample.captured_at)
+            if "xy_readout" in state:
+                self.last_pose.update(xy_readout=state["xy_readout"], xy_disabled=state["xy_disabled"],
+                                      xy_bad_frames=state["xy_bad_frames"])
         status = "ended" if eof else "lost" if state is None else "held" if sample.held else "fresh"
         message = dict(self.last_pose or {}, version=1, status=status, frame_id=sample.index,
                        session_id=session_id, sample_time=sample.sample_time, produced_at=time.monotonic(),
@@ -124,6 +127,9 @@ def reference_label(message, now):
     status = message["status"].upper()
     if status in ("FRESH", "HELD") and now - message["produced_at"] > .5:
         status = "STALE"
+    if "xy_readout" in message:
+        mode = "disabled" if message["xy_disabled"] else "hold" if message["xy_bad_frames"] else message["xy_readout"]
+        status += " | XY " + mode
     return f"DECODER REF {status} | source {message['source_frame_id']} | age {age*1000:.0f}ms"
 
 

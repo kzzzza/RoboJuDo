@@ -18,9 +18,14 @@ HEADER = struct.Struct("<4sBBIQIddd")
 Z_BYTES = 256 * 4
 PACKET_BYTES = HEADER.size + Z_BYTES
 ROOT_PACKET_BYTES = PACKET_BYTES + 7 * 4
-MAX_PACKET_BYTES = ROOT_PACKET_BYTES
+# Local RZ04 appends the other 29 qpos values plus the exact two B inputs.
+# Root xyz and wxyz are already contiguous at the start of the RZ03 suffix.
+EDIT_PACKET_BYTES = ROOT_PACKET_BYTES + (29 + 64 + 463) * 4
+MAX_PACKET_BYTES = EDIT_PACKET_BYTES
+WIRE_SIZES = {MAGIC: PACKET_BYTES, b"RZ03": ROOT_PACKET_BYTES, b"RZ04": EDIT_PACKET_BYTES}
 FLAG_EOF = 1
 FLAG_PERSON_LOST = 2
+FLAG_XY_VALID = 8  # RZ04 only, current token observation updated the calibrated estimate.
 FLAG_HELD = 4  # Explicit live detection grace; original capture time is retained.
 
 
@@ -38,6 +43,10 @@ class LatentPacket(NamedTuple):
     root_position: np.ndarray | None = None
     root_quaternion: np.ndarray | None = None
     held: bool = False
+    qpos: np.ndarray | None = None
+    state: np.ndarray | None = None
+    privileged_state: np.ndarray | None = None
+    xy_valid: bool = False
 
 
 def reference_time(source):
@@ -48,7 +57,8 @@ def reference_time(source):
 def encode_packet(variant: str, sequence: int, capture_time: float, z: np.ndarray, *,
                   eof=False, session_id=0, source_frame_id=None,
                   sample_time=0.0, produced_time=None, person_lost=False,
-                  root_position=None, root_quaternion=None, held=False) -> bytes:
+                  root_position=None, root_quaternion=None, held=False,
+                  qpos=None, state=None, privileged_state=None, xy_valid=False) -> bytes:
     if variant not in VARIANTS:
         raise ValueError(f"Unknown latent variant: {variant}")
     value = np.asarray(z, dtype="<f4")
@@ -77,19 +87,37 @@ def encode_packet(variant: str, sequence: int, capture_time: float, z: np.ndarra
         if p.shape != (3,) or q.shape != (4,) or not np.isfinite(p).all() or not np.isfinite(q).all() or abs(np.linalg.norm(q)-1) > 1e-3:
             raise ValueError("Invalid root reference")
         suffix = p.tobytes() + q.tobytes()
-    return HEADER.pack(b"RZ03" if root else MAGIC, VARIANT_IDS[variant], flags,
+    magic = b"RZ03" if root else MAGIC
+    if any(field is not None for field in (qpos, state, privileged_state)):
+        if not root or variant != "teacher" or person_lost:
+            raise ValueError("Editable reference requires a teacher root and a person")
+        qpos, state, privileged_state = (np.asarray(a, dtype="<f4") for a in
+                                         (qpos, state, privileged_state))
+        if (qpos.shape != (36,) or state.shape != (64,) or privileged_state.shape != (463,)
+                or not np.array_equal(qpos[:3], p) or not np.array_equal(qpos[3:7], q)
+                or not all(np.isfinite(a).all() for a in (qpos, state, privileged_state))):
+            raise ValueError("Invalid editable teacher reference")
+        magic = b"RZ04"
+        suffix += qpos[7:].tobytes() + state.tobytes() + privileged_state.tobytes()
+    if xy_valid:
+        if magic != b"RZ04" or held or eof:
+            raise ValueError("XY validity requires a fresh RZ04 observation")
+        flags |= FLAG_XY_VALID
+    return HEADER.pack(magic, VARIANT_IDS[variant], flags,
                        sequence, session_id, source_frame_id, sample_time,
                        capture_time, produced_time) + value.tobytes() + suffix
 
 
 def decode_packet(packet: bytes) -> LatentPacket:
-    if len(packet) not in (PACKET_BYTES, ROOT_PACKET_BYTES):
+    if len(packet) != WIRE_SIZES.get(bytes(packet[:4])):
         raise ValueError("Invalid latent packet length")
     magic, variant_id, flags, sequence, session_id, source_id, sample_time, capture_time, produced_time = HEADER.unpack_from(packet)
-    root = magic == b"RZ03"
-    if (magic not in (MAGIC, b"RZ03") or len(packet) != (ROOT_PACKET_BYTES if root else PACKET_BYTES)
-            or variant_id not in ID_VARIANTS or root and ID_VARIANTS[variant_id] not in ROOT_VARIANTS
-            or flags & ~(FLAG_EOF | FLAG_PERSON_LOST | FLAG_HELD)):
+    root = magic != MAGIC
+    editable = magic == b"RZ04"
+    if (variant_id not in ID_VARIANTS or root and ID_VARIANTS[variant_id] not in ROOT_VARIANTS
+            or editable and (ID_VARIANTS[variant_id] != "teacher" or flags & FLAG_PERSON_LOST)
+            or flags & FLAG_XY_VALID and (not editable or flags & (FLAG_HELD | FLAG_EOF))
+            or flags & ~(FLAG_EOF | FLAG_PERSON_LOST | FLAG_HELD | FLAG_XY_VALID)):
         raise ValueError("Invalid latent packet header")
     z = np.frombuffer(packet, dtype="<f4", count=256, offset=HEADER.size).copy()
     p = q = None
@@ -104,6 +132,13 @@ def decode_packet(packet: bytes) -> LatentPacket:
             (flags & FLAG_PERSON_LOST and (flags & FLAG_EOF or np.any(z))) or
             (flags & FLAG_HELD and flags & (FLAG_EOF | FLAG_PERSON_LOST))):
         raise ValueError("Invalid latent packet data")
+    qpos = state = privileged_state = None
+    if editable:
+        fields = np.frombuffer(packet, dtype="<f4", offset=PACKET_BYTES)
+        if not np.isfinite(fields).all():
+            raise ValueError("Invalid editable teacher reference")
+        qpos, state, privileged_state = fields[:36].copy(), fields[36:100].copy(), fields[100:].copy()
     return LatentPacket(ID_VARIANTS[variant_id], sequence, capture_time, z, bool(flags & FLAG_EOF),
                         session_id, source_id, sample_time, produced_time,
-                        bool(flags & FLAG_PERSON_LOST), p, q, bool(flags & FLAG_HELD))
+                        bool(flags & FLAG_PERSON_LOST), p, q, bool(flags & FLAG_HELD),
+                        qpos, state, privileged_state, bool(flags & FLAG_XY_VALID))

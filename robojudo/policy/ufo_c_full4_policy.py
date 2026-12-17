@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from robojudo.policy import policy_registry
+from robojudo.policy.yaw_blend import YawBlend
 from robojudo.policy.ufo_heading_policy import UfoHeadingPolicy
 from robojudo.video.c_full4_assets import load_checkpoint, resolve_policy, verify_c_full4
 from robojudo.video.model_assets import digest
@@ -35,6 +36,7 @@ class UfoCFull4Policy(UfoHeadingPolicy):
     def __init__(self, cfg_policy, device="cpu"):
         if device != "cpu":
             raise ValueError("C_full4 control requires CPU inference")
+        self.yaw_blend = YawBlend(getattr(cfg_policy, "yaw_blend", "full"))
         super().__init__(cfg_policy, device)
         self.directory = Path(cfg_policy.model_dir).expanduser().resolve()
         self.manifest = verify_c_full4(self.directory)
@@ -80,9 +82,14 @@ class UfoCFull4Policy(UfoHeadingPolicy):
 
     def reset(self):
         super().reset()
+        self.yaw_blend.reset()
         self.last_corrected_z = None
         self.last_raw_action = None
         self.z_correction_l2 = 0.0
+
+    def anchor(self, estimate, source):
+        super().anchor(estimate, source)
+        self.yaw_blend.reset()
 
     @property
     def correction_fallback_count(self):
@@ -102,6 +109,12 @@ class UfoCFull4Policy(UfoHeadingPolicy):
             ).numpy()
         if corrected.shape != (1, 256) or not np.isfinite(corrected).all():
             raise ValueError("Invalid C_full4 corrected z")
+        if self.yaw_blend.mode != "full":
+            corrected = self.yaw_blend.apply(
+                obs[None, 465:], corrected, self.command_yaw, self.estimated_yaw, self.fix_yaw
+            )
+            if not np.isfinite(corrected).all() or abs(float(np.linalg.norm(corrected)) - 16.0) > .002:
+                raise ValueError("Invalid C_full4 blended z")
         actor_obs = np.concatenate((obs[None, :465], corrected), axis=-1)
         raw = np.asarray(self.actor.run(None, {"actor_obs": actor_obs})[0], dtype=np.float32)
         if raw.shape != (1, 29) or not np.isfinite(raw).all():

@@ -1,5 +1,6 @@
 """Sensor-stream simulator with independent sensor production, like the real DDS stream."""
 
+import os
 import threading
 import time
 from collections import deque
@@ -19,6 +20,8 @@ class SensorMujocoEnv(MujocoEnv):
         self._physics_thread = None
         self._physics_error = None
         self.support_pose = None
+        self.weigh_support = False
+        self.physics_affinity = None
         self._render_times = deque(maxlen=4096)
         self._render_max_s = 0.0
         self._sensor_intervals = deque(maxlen=4096)
@@ -88,11 +91,22 @@ class SensorMujocoEnv(MujocoEnv):
         deadline = time.monotonic()
         ticks = 0
         try:
+            if self.physics_affinity and hasattr(os, "sched_setaffinity"):
+                os.sched_setaffinity(0, self.physics_affinity)
             while not self._physics_stop.is_set():
                 with self._physics_lock:
                     if self.support_pose is not None:
                         self.data.qpos[:7] = self.support_pose
                         self.data.qvel[:6] = 0
+                    if self.weigh_support:
+                        # The suspension fixture must exert a force. Restoring qpos alone
+                        # restarts free fall every millisecond, so an IMU sees zero g.
+                        wrench = self.data.xfrc_applied[1]
+                        if self.support_pose is None:
+                            wrench[:] = 0.
+                        else:
+                            wrench[:3] = -self.model.body_subtreemass[1] * self.model.opt.gravity
+                            wrench[3:] = np.cross(self.data.subtree_com[1] - self.data.xipos[1], wrench[:3])
                     self.data.ctrl = np.clip(
                         (self._target - self.dof_pos) * self.stiffness - self.dof_vel * self.damping,
                         -self.torque_limits,

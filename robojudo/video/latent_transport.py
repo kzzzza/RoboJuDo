@@ -8,6 +8,10 @@ import logging
 import queue
 import socket
 import struct
+try:
+    from . import ufo_trace as trace
+except ImportError:
+    import ufo_trace as trace
 import threading
 import time
 
@@ -96,6 +100,8 @@ class LatestTcpSender:
                         if person_loss is not None:
                             loss_generation, loss_packet = person_loss
                             sock.sendall(loss_packet)
+                            if trace.enabled:
+                                trace.packet("send", decode_packet(loss_packet))
                             self.sent += 1
                             with self.changed:
                                 if self.pending_person_loss == person_loss:
@@ -105,6 +111,8 @@ class LatestTcpSender:
                         if packet is None or generation == last_sent:
                             continue
                         sock.sendall(packet)
+                        if trace.enabled:
+                            trace.packet("send", decode_packet(packet))
                         last_sent = generation
                         self.sent += 1
             except (OSError, ConnectionError, ValueError) as exc:
@@ -193,6 +201,8 @@ class LatestTcpReceiver:
                             item = decode_packet(packet)
                         except ValueError:
                             continue
+                        if trace.enabled:
+                            trace.packet("receive", item, transport="tcp", offset=offset, error=error)
                         if (item.sequence <= last_sequence and item.session_id == last_source_session
                                 and not (item.eof and item.sequence == last_sequence)):
                             continue

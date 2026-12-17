@@ -32,3 +32,4 @@ pipeline_registry.add("UfoAmoPipeline", ".ufo_amo_pipeline")
 
 
 pipeline_registry.add("UfoCFull4Pipeline", ".ufo_c_full4_pipeline")
+pipeline_registry.add("UfoUnifiedPipeline", ".ufo_unified_pipeline")

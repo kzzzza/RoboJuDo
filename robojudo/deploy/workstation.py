@@ -6,9 +6,11 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from robojudo.deploy.options import add_vision_arguments
+from robojudo.deploy.options import (
+    add_trial_arguments, add_vision_arguments, trial_commands, validate_trial_arguments,
+)
 from robojudo.video.latent_packet import VARIANTS
-from robojudo.deploy.models import CONTROL_MODELS, select_control
+from robojudo.deploy.models import CONTROL_MODELS, add_unified_arguments, select_control, unified_flags
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = "g1_ufo_video_real_workstation"
@@ -20,7 +22,7 @@ from robojudo.deploy.processes import stop_process as stop
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--net-if", required=True, help="Workstation Ethernet/Wi-Fi interface, not Jetson's eth0")
-    parser.add_argument("--policy-version", choices=tuple(CONTROL_MODELS), default="m0")
+    parser.add_argument("--policy-version", choices=tuple(CONTROL_MODELS), default=None)
     parser.add_argument("--policy-path", help="C_full4 selected16000 checkpoint")
     parser.add_argument("--sensor-clock", choices=("tick", "dds-source"), default="tick",
                         help="Heading policies: use DDS source time for the verified 25 samples per 24 ms G1 stream")
@@ -33,11 +35,18 @@ def main():
     parser.add_argument("--output", default=".local/workstation_runs")
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--show-detection-box", action="store_true")
+    add_unified_arguments(parser, launcher=True)
     add_vision_arguments(parser)
+    add_trial_arguments(parser, vision=True, control=True)
     args = parser.parse_args()
     model = select_control(args, parser)
+    validate_trial_arguments(args, parser)
+    vision_flags, control_flags = trial_commands(args)
+    vextra, cextra = unified_flags(args, ROOT, real=True)
+    vision_flags += vextra
+    control_flags += cextra
     advanced = model.requires_amo
-    config = CONFIG + (model.config_suffix or ("_amo" if args.with_amo else ""))
+    config = CONFIG + ("_unified" if args.ufo_only else model.config_suffix or ("_amo" if args.with_amo else ""))
     if os.environ.get("UFO_REAL_ROBOT_OK") != "1":
         parser.error("Real control requires UFO_REAL_ROBOT_OK=1")
     if args.no_preview and args.show_detection_box:
@@ -88,6 +97,7 @@ def main():
                         "--vision-profile", args.vision_profile, "--hmr-backend", args.hmr_backend,
                         "--detector-backend", args.detector_backend,
                         "--accel-dir", str(ROOT / args.accel_dir)]
+            command += vision_flags
             if advanced:
                 command.append("--emit-root")
             if not args.no_preview:
@@ -109,6 +119,7 @@ def main():
             control_command = [control_python, str(ROOT / "scripts/run_pipeline.py"), "-c", config,
                                "--net-if", args.net_if, "--latent-variant", args.variant,
                                "--latent-socket", str(socket_path), "--metrics-json", str(output / "control_metrics.json")]
+            control_command += control_flags
             if model.supports_sensor_clock:
                 control_command += ["--sensor-clock", args.sensor_clock]
             if args.policy_path is not None:
@@ -126,20 +137,20 @@ def main():
                 vision = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=vision_file,
                                           stderr=subprocess.STDOUT, start_new_session=True)
             print(f"Workstation {args.variant} -> G1 DDS on {args.net_if}; A: pose, "
-                  + ("Y: AMO, " if args.with_amo else "") + "B: track, R2: stop", flush=True)
+                  + ("Y: UFO walk, " if args.ufo_only else "Y: AMO, " if args.with_amo else "") + "B: track, R2: stop", flush=True)
             print(f"Logs: {output}", flush=True)
             report["status"] = "running"
             vision_failed = False
             while control.poll() is None:
                 vision_code = vision.poll()
                 if vision_code is not None:
-                    if not args.with_amo or vision_code == 0:
+                    if not (args.with_amo or args.ufo_only) or vision_code == 0:
                         break
                     if not vision_failed:
                         vision_failed = True
                         report.update(vision_failed=True, vision_failure_exit=vision_code)
-                        print(f"Vision failed ({vision_code}); keeping AMO control alive. "
-                              "UFO returns to AMO at its configured visual-age limit. Ctrl+C exits.\n"
+                        fallback = "UFO neutral walk" if args.ufo_only else "AMO"
+                        print(f"Vision failed ({vision_code}). Falling back to {fallback}. Ctrl+C exits.\n"
                               + vision_log.read_text(errors="replace")[-2000:], flush=True)
                 time.sleep(0.1)
             for name, process, log in (("control", control, control_log), ("vision", vision, vision_log)):

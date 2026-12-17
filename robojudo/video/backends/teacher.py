@@ -17,6 +17,12 @@ class TeacherBackend(TcnBackend):
         self.reference_display = None
         from robojudo.video.teacher import TeacherVisionWorker, FastTeacherVisionWorker
 
+        teacher_options = dict(
+            teacher_joint=getattr(options, "teacher_joint", False),
+            teacher_angular=getattr(options, "teacher_angular", False),
+            teacher_valid_dt=getattr(options, "teacher_valid_dt", False),
+            xy_config=getattr(options, "xy_config", None),
+        )
         fast = options.vision_profile == "low-latency" or (
             options.vision_profile == "auto" and options.camera is not None
             and options.device.startswith("cuda"))
@@ -24,9 +30,10 @@ class TeacherBackend(TcnBackend):
             self.worker = FastTeacherVisionWorker(
                 Path(options.packages), self.variant, options.device,
                 cache_dir=options.accel_dir, hmr_backend=options.hmr_backend,
-                detector_backend=options.detector_backend)
+                detector_backend=options.detector_backend, **teacher_options)
         else:
-            self.worker = TeacherVisionWorker(Path(options.packages), self.variant, options.device)
+            self.worker = TeacherVisionWorker(Path(options.packages), self.variant, options.device,
+                                              **teacher_options)
 
     def start_reference_display(self, *, allowed_cpus=None):
         import os

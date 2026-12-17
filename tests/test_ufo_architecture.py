@@ -73,7 +73,10 @@ def test_removed_tram_options_fail_before_launch(monkeypatch, script, arguments)
 
 
 def test_cpu_override_new_name_wins_and_legacy_warns(monkeypatch, caplog):
+    import logging
     from robojudo.video.cpu_affinity import cpu_override
+    # The deployment logger has its own handler. Expose it to pytest for this test only.
+    monkeypatch.setattr(logging.getLogger("robojudo"), "propagate", True)
     monkeypatch.setenv("UFO_V7_CONTROL_CPU", "2")
     monkeypatch.delenv("UFO_CONTROL_CPU", raising=False)
     assert cpu_override("control") == "2"
