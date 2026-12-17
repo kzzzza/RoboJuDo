@@ -1,0 +1,99 @@
+"""Run explicit z commands in the RoboJuDo G1 simulator. Never opens a hardware channel."""
+import argparse
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+ROOT = Path(__file__).resolve().parents[1]
+for name in ["robojudo", "robojudo.environment", "robojudo.config", "robojudo.config.g1",
+             "robojudo.config.g1.env", "robojudo.config.g1.policy"]:
+    module = ModuleType(name)
+    module.__path__ = [str(ROOT.joinpath(*name.split(".")))]
+    sys.modules[name] = module
+
+from robojudo.config.config_class import Config
+from robojudo.config.global_path import ASSETS_DIR, ROOT_DIR, THIRD_PARTY_DIR
+
+config = sys.modules["robojudo.config"]
+config.Config, config.ASSETS_DIR = Config, ASSETS_DIR
+config.ROOT_DIR, config.THIRD_PARTY_DIR = ROOT_DIR, THIRD_PARTY_DIR
+
+import torch
+from robojudo.tasks.sim import Simulator
+
+
+def parse(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('task',choices=['walk','hand'])
+    p.add_argument('--model',choices=['stable','192m'],default='stable')
+    p.add_argument('--feedback',choices=['h','truth','shadow'],default='h')
+    p.add_argument('--yaw',action=argparse.BooleanOptionalAction,default=True)
+    p.add_argument('--clock',action='store_true')
+    p.add_argument('--target',type=float,nargs=2)
+    p.add_argument('--switch',type=float,nargs=3,action='append',metavar=('TIME','X','Y'))
+    p.add_argument('--left',type=float,nargs=3)
+    p.add_argument('--right',type=float,nargs=3)
+    p.add_argument('--joints',type=float,nargs=29)
+    p.add_argument('--frame',choices=['torso','world'],default='torso')
+    p.add_argument('--csv',type=Path)
+    p.add_argument('--hands',choices=['left','right','both'])
+    p.add_argument('--seconds',type=float)
+    p.add_argument('--hold',type=float,default=1.)
+    p.add_argument('--start',type=float,nargs=2,default=(0.,0.))
+    p.add_argument('--yaw-deg',type=float,default=0.)
+    p.add_argument('--asset-root',type=Path,help='paired offline assets, overrides individual asset locations')
+    p.add_argument('--stable-dir',type=Path,default=ROOT/'.local/ufo_c_full4')
+    p.add_argument('--stable-b',type=Path,default=ROOT/'.local/rgb_bfm/original_pipeline/models/ufo_g1/backward_encoder.onnx')
+    p.add_argument('--new-assets',type=Path,default=ROOT/'.local/ufo_192m/assets')
+    p.add_argument('--h-release',type=Path,default=ROOT/'.local/g1_h')
+    p.add_argument('--meshes',type=Path)
+    p.add_argument('--out',type=Path,required=True)
+    a=p.parse_args(argv)
+    if a.asset_root:
+        a.stable_dir=a.asset_root/'ufo_c_full4'
+        a.stable_b=a.asset_root/'backward_encoder.onnx'
+        a.new_assets=a.asset_root/'ufo_192m/assets'
+        a.h_release=a.asset_root/'g1_h'
+        a.meshes=a.asset_root/'g1_h/meshes'
+    a.sides=tuple(k for k in ('left','right') if getattr(a,k) is not None)
+    if a.task=='walk':
+        if a.target is None or a.sides or a.hands or a.csv or a.joints:
+            p.error('walk requires --target X Y and no hand options')
+    else:
+        if a.target or a.switch:
+            p.error('hand and walk commands are independent')
+        if a.csv and a.hands and not a.sides:
+            a.sides=('left','right') if a.hands=='both' else (a.hands,)
+        elif not a.sides or a.hands or a.csv:
+            p.error('use --left and/or --right or --csv with --hands')
+    if a.joints is not None:
+        a.joints=list(map(float,a.joints))
+    if a.seconds is None:
+        a.seconds=7. if a.task=='walk' else 1.6
+    return a
+
+
+def run(a,sim=None):
+    if sim and (sim.actor.model_name!=a.model or sim.actor.yaw_enabled!=a.yaw):
+        raise ValueError('requested model differs from loaded simulator')
+    a.out.mkdir(parents=True,exist_ok=False)
+    (a.out/'request.json').write_text(json.dumps(vars(a),default=lambda x:x.tolist() if hasattr(x,'tolist') else str(x),indent=2))
+    try:
+        row=(sim or Simulator(a)).run(a,a.out)
+        (a.out/'summary.json').write_text(json.dumps(row,allow_nan=False,indent=2))
+        return row
+    except Exception as e:
+        (a.out/'failure.txt').write_text(repr(e))
+        raise
+
+
+if __name__=='__main__':
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    result=run(parse())
+    print(json.dumps(result,allow_nan=False,indent=2))
+    if not result['motion_ok']:
+        raise SystemExit(2)
+    if not result['timing_ok']:
+        raise SystemExit(3)
