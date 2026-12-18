@@ -45,11 +45,13 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
             raise
 
     def _create_estimator(self, cfg):
-        if not cfg.h_release:
+        self.position_source = "mt" if cfg.mt_release else "h" if cfg.h_release else None
+        if not self.position_source:
             return super()._create_estimator(cfg)
         return EstimatorProcess(
             cfg.policy.model_dir, affinity=self._cpu_affinity, max_age_s=cfg.estimate_timeout_s,
             sensor_clock=getattr(cfg.env, "sensor_clock", "tick"), h_release=cfg.h_release,
+            mt_release=cfg.mt_release,
             joint_names=list(cfg.policy.action_dof.joint_names),
         )
 
@@ -62,9 +64,11 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
         self._last_z = self._blend_z = None
         self._yaw = self._base_yaw = 0.
         self._visual_session = None
-        self._bad_h = 0
+        self._bad_position = 0
 
     def prepare(self, **kwargs):
+        if self.position_source == "mt":
+            logger.warning("MT: Y confirms stationary startup. Keep still for 3 s.")
         logger.warning("UFO only. A pose, Y stationary calibration + walk, B video, Y/X walk, R2 stop")
 
     def _viewer_status(self):
@@ -76,6 +80,8 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
                  "WALK": "UFO walk | B: video", "RESETTING_VISION": "UFO idle | Y/X: cancel",
                  "TRACKING": "UFO video + edits | Y/X: walk", "STOPPED": "Release, then A -> Y"}
         hint = "FAULT LOCKED: inspect logs" if self._fault_stop else hints[self.real_state]
+        if self.position_source == "mt" and self.real_state in ("PREPARED", "CALIBRATING"):
+            hint += " | MT: Y confirms 3 s of rest"
         viewer.control_status = (self.real_state, hint + " | Space/R2: stop")
 
     def _controls(self, ctrl):
@@ -90,7 +96,7 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
             return False
         if source.get("unified_reference"):
             return True
-        if self.cfg.h_release and not source.get("xy_valid", False):
+        if self.position_source and not source.get("xy_valid", False):
             return False
         fields = ("session_id", "produced_time", "root_quaternion", "root_position",
                   "qpos", "state", "privileged_state", "z")
@@ -99,7 +105,7 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
     def _switch(self, state, reason, source=None):
         """Crossfade latent and heading only. Actor history, AHRS and gains stay live."""
         self.editor.reset()
-        self._bad_h = 0
+        self._bad_position = 0
         self._blend_start = self._clock()
         policy = self.policy.policy
         self._blend_z, self._blend_yaw = self._last_z, self._yaw - policy.fix_yaw
@@ -192,10 +198,10 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
         if self.real_state == "TRACKING":
             if not self._valid_source(source) or source["session_id"] != self._visual_session:
                 self._switch("WALK", "stale/held video, invalid XY, loss or session change")
-            elif self.cfg.h_release:
-                self._bad_h = 0 if self._estimate.get("h_valid") else self._bad_h + 1
-                if self._bad_h > 5 or self._estimate.get("h_status") == 2:
-                    self._switch("WALK", "H feedback unavailable")
+            elif self.position_source:
+                self._bad_position = 0 if self._estimate.get("position_valid") else self._bad_position + 1
+                if self._bad_position > 5 or self._estimate.get("position_fault"):
+                    self._switch("WALK", f"{self.position_source.upper()} feedback unavailable")
 
     def _command(self, source):
         sample = self._manual
@@ -205,9 +211,12 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
                 self.editor.reset()
             if sample.trim:
                 self.policy.policy.adjust_yaw_fix(np.deg2rad(5. * sample.trim))
+            # MT's XY and heading share a world frame. Actor/C_full4 still use AHRS.
+            position_yaw = self._estimate.get("position_yaw")
             z = self.editor.video(source, self._estimate["q"], sample.move, sample.hands,
-                                  xy=self._estimate.get("h_xy") if self._estimate.get("h_valid") else None,
-                                  yaw=yaw, feedback=bool(self.cfg.h_release))
+                                  xy=self._estimate.get("position_xy") if self._estimate.get("position_valid") else None,
+                                  yaw=yaw if position_yaw is None else position_yaw,
+                                  feedback=bool(self.position_source))
             command = self._base_yaw + _angle(heading(source["root_quaternion"]) - self._video_heading)
         else:
             if not self._walking_unlocked:
@@ -259,12 +268,24 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
                    input_reason=self._manual.reason, h_valid=self._estimate.get("h_valid"),
                    video_session=source.get("session_id") if tracking else None,
                    video_frame=source.get("frame_id") if tracking else None)
+        row["position_source"] = self.position_source or "none"
+        if self.position_source:
+            for field in ("valid", "status", "lost", "xy", "vxy", "yaw"):
+                key = "position_" + field
+                value = self._estimate.get(key)
+                row[key] = value.tolist() if isinstance(value, np.ndarray) else value
         if not tracking:
             for key in ("capture_to_pd_s", "produce_to_pd_s", "capture_to_send_s", "produce_to_send_s"):
                 row[key] = None
         if not self._real_mode:
             row["base_height_m"] = float(self.env.data.qpos[2])
             row["base_tilt_rad"] = float(np.arccos(np.clip(self.env.data.xmat[1, 8], -1., 1.)))
+
+    def metrics(self):
+        result = super().metrics()
+        result.update(position_source=self.position_source or "none",
+                      calibration_samples=600 if self.position_source == "mt" else 200)
+        return result
 
     def safe_stop(self):
         try:

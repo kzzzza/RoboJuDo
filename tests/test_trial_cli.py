@@ -103,8 +103,25 @@ class TrialCli(unittest.TestCase):
             self.assertNotIn("--h-release", camera)
             self.assertNotIn("--emit-editable", control)
 
+    def test_mt_only_routes_to_control(self):
+        self.config.write_text('{"schema":"rgb-bfm-hmr2-xy-v1"}')
+        for module in (self.camera, self.workstation):
+            args = ["--ufo-only", "--no-preview", "--vision-python", sys.executable,
+                    "--control-python", sys.executable, "--mt-release", str(self.base / "MT v1"), *self.both]
+            if module is self.workstation:
+                args.extend(["--net-if", "lo"])
+            camera, control = self.capture(module, args)
+            self.assertIn("--emit-editable", camera)
+            self.assertNotIn("--mt-release", camera)
+            self.assertIn("--xy-config", camera)
+            self.assertNotIn("--h-release", control)
+            self.assertEqual(control[control.index("--mt-release") + 1], str(self.base / "MT v1"))
+
     def test_reject_unsafe_unified_combinations(self):
-        for flags in (["--ufo-only", "--with-amo"], ["--ufo-only", "--variant", "tcn-gru"],
+        for flags in (["--ufo-only", "--mt-release", "MT"], ["--mt-release", "MT"],
+                      ["--ufo-only", "--mt-release", "MT", "--xy-config", str(self.config)],
+                      ["--ufo-only", "--mt-release", "MT", "--h-release", "H", *self.vision],
+                      ["--ufo-only", "--with-amo"], ["--ufo-only", "--variant", "tcn-gru"],
                       ["--ufo-only", "--policy-version", "m0"], ["--mouse-hands"],
                       ["--ufo-only", "--control-input", "unitree"], ["--ufo-only", "--h-release", "g1_h"],
                       ["--ufo-only", "--h-release", "g1_h", "--xy-config", str(self.config)]):

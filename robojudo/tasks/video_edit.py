@@ -152,11 +152,11 @@ class VideoEditor:
             self.stale += 1
             self.prev *= .55
             if self.stale > 5:
-                raise ValueError("lost H feedback, reset video editor")
+                raise ValueError("lost position feedback, reset video editor")
         else:
             xy = vector(xy, 2)
             if not np.isfinite(yaw):
-                raise ValueError("invalid H yaw")
+                raise ValueError("invalid position yaw")
             self.stale = 0
             if self.base is None:
                 self.origin, self.base = q[:2].copy(), xy.copy()
@@ -284,7 +284,7 @@ class VideoEditor:
         """Return z. palms is (left, right) XYZ offsets in the moving torso, metres.
 
         joints are measured XML-order angles. xy and yaw, when requested, must
-        refer to the same H world frame. A missing H tick must be sent as None.
+        refer to the same estimator frame. A missing tick must be sent as None.
         """
         raw = _z(source["z"])
         if not enabled:

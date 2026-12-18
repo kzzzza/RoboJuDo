@@ -52,8 +52,9 @@ def validate_trial_arguments(args, parser):
                 parser.error(f"Invalid --xy-config: {error}")
             if not isinstance(config, dict):
                 parser.error("--xy-config must contain a JSON object")
-            if getattr(args, "h_release", None) and config.get("schema") != "rgb-bfm-hmr2-xy-v1":
-                parser.error("--h-release requires a token camera calibration from scripts/calibrate_ufo_camera.py")
+            feedback = getattr(args, "h_release", None) or getattr(args, "mt_release", None)
+            if feedback and config.get("schema") != "rgb-bfm-hmr2-xy-v1":
+                parser.error("Position feedback requires a token camera calibration from scripts/calibrate_ufo_camera.py")
             if config.get("camera_rotate", args.camera_rotate) != args.camera_rotate:
                 parser.error("--camera-rotate must match the XY calibration")
     if getattr(args, "yaw_blend", None) is not None and args.policy_version != "c-full4":

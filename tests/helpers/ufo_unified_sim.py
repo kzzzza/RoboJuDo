@@ -40,13 +40,23 @@ def check(args, directory):
         cfg.policy.model_dir = str(args.assets / "ufo_c_full4")
         cfg.policy.policy_path = str(args.assets / "ufo_c_full4/best.pt")
         cfg.backward_path = str(args.assets / "backward_encoder.onnx")
-    cfg.h_release = args.h_release
+    cfg.h_release, cfg.mt_release = args.h_release, args.mt_release
+    feedback = bool(cfg.h_release or cfg.mt_release)
     p = pipeline_registry.get(cfg.pipeline_type)(cfg)
     actor = p.policy.policy.actor
     assert not hasattr(p, "amo")
     assert p.profiles["POSE"] is p.profiles["UFO"]
     q = _neutral(p.editor.m, p.editor.w, p.editor.ref.default)
     samples, poses = [], []
+    # Truth is paired offline by the raw sensor timestamp, never fed to either policy.
+    truth, estimated = {}, []
+    sensor = p.env.sensor_callback
+
+    def pair(data):
+        truth[round(data.time, 6)] = data.qpos[:7].copy()
+        sensor(data)
+
+    p.env.sensor_callback = pair
     buttons, axes = {}, dict.fromkeys(("LeftX", "LeftY", "RightX", "RightY"), 0.)
     get = p.ctrl_manager.get_ctrl_data
 
@@ -71,7 +81,7 @@ def check(args, directory):
             camera.sendto(encode_packet(
                 "teacher", p.timestep, time.monotonic(), z, session_id=teacher.session_id,
                 sample_time=p.timestep * p.dt, root_position=q[:3], root_quaternion=q[3:7],
-                qpos=q, xy_valid=bool(args.h_release and xy), state=features["state"][0], privileged_state=features["privileged_state"][0]),
+                qpos=q, xy_valid=bool(feedback and xy), state=features["state"][0], privileged_state=features["privileged_state"][0]),
                 endpoint)
         start = time.monotonic()
         p.step()
@@ -79,6 +89,12 @@ def check(args, directory):
         if p._observing and p.real_state in ("WALK", "RESETTING_VISION", "TRACKING"):
             samples.append(elapsed)
             poses.append(p.env.data.qpos[:3].copy())
+            if feedback and p._estimate.get("position_valid"):
+                snapshot = p._estimate
+                angle = snapshot["position_yaw"]
+                if angle is None:
+                    angle = p._measured_yaw()
+                estimated.append((round(snapshot["timestamp"], 6), snapshot["position_xy"], angle))
         assert not p._fault_stop, p.stop_reason
         assert p.policy.policy.actor is actor
         time.sleep(max(0., p.dt - (time.monotonic() - start)))
@@ -120,7 +136,10 @@ def check(args, directory):
         for _ in range(30):
             cycle()
         assert p.real_state == "WALK"  # recovery needs B
-        if cfg.h_release:
+        if feedback:
+            assert p._estimate["position_source"] == ("mt" if cfg.mt_release else "h")
+            assert p._estimate["count"] == (600 if cfg.mt_release else 200)
+            assert any(r["position_valid"] and r["position_xy"] is not None for r in p.video_metrics)
             cycle("B")
             wait("TRACKING")
             cycle(xy=False)
@@ -132,7 +151,8 @@ def check(args, directory):
             real_latest = p.estimator.latest
 
             def dropout(*a, **kw):
-                return dict(real_latest(*a, **kw), h_valid=False, h_xy=None, h_status=1, h_lost=12)
+                return dict(real_latest(*a, **kw), position_valid=False, position_xy=None,
+                            position_status=0, position_lost=12, position_fault=False)
 
             p.estimator.latest = dropout
             for _ in range(5):
@@ -144,12 +164,23 @@ def check(args, directory):
         cycle("R2")
         assert p.real_state == "STOPPED" and p._observing is False
         report = dict(states=[r["state"] for r in p.events], counts=dict(p.counts),
-                      mujoco=mujoco.__version__, h=bool(cfg.h_release), min_height=float(np.min(poses, axis=0)[2]),
+                      mujoco=mujoco.__version__, position=p.position_source, min_height=float(np.min(poses, axis=0)[2]),
                       max_tilt=max(row["base_tilt_rad"] for row in p.video_metrics),
                       p99_ms=1000 * np.percentile(samples, 99), over20ms=int(np.sum(np.array(samples) > .02)),
                       samples=len(samples), epoch=p._epoch, robot_connected=False,
                       actor_ms=(1000 * np.percentile(p.model_times["UFO"], [50, 95, 99])).tolist(),
                       control_ms=(1000 * np.percentile(samples, [50, 95, 99])).tolist())
+        if feedback:
+            from robojudo.policy.ufo_heading_policy import heading
+            actual = np.array([truth[t][:2] for t, _, _ in estimated])
+            xy = np.array([x for _, x, _ in estimated])
+            delta = heading(truth[estimated[0][0]][3:7]) - estimated[0][2]
+            c, s = np.cos(delta), np.sin(delta)
+            errors = (xy - xy[0]) @ np.array([[c, s], [-s, c]]) - (actual - actual[0])
+            report.update(estimator_xy_rmse_m=float(np.sqrt(np.mean(np.sum(errors**2, axis=1)))),
+                          paired_samples=len(errors), usable=sum(bool(r["position_valid"]) for r in p.video_metrics),
+                          estimator_p99_ms=1000*p._estimate["compute_p99_s"],
+                          peak_xy_error=float(max(np.linalg.norm(r["edit"]["xy_error"]) for r in p.video_metrics)))
         print(json.dumps(report))
         json.dumps(p.metrics())
         assert report["min_height"] > .45
@@ -165,6 +196,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--xml")
-    parser.add_argument("--h-release")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--h-release")
+    group.add_argument("--mt-release")
     with tempfile.TemporaryDirectory() as directory:
         check(parser.parse_args(), Path(directory))

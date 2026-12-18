@@ -21,22 +21,22 @@ WIDTH = 1 + 29 + 29 + 3 + 3
 UNAVAILABLE = (0, -1, 0, 0, 0, 0, 0)
 
 
-class HFeedback:
-    def __init__(self, release, names, timeout):
+class FeedbackProcess:
+    """Isolate native libraries and validate the release before arming."""
+
+    def __init__(self, release, names, timeout, worker):
         self.timeout = timeout
-        self.tail = deque(maxlen=TAIL)
-        self.active = False
         client, server = socket.socketpair()
         with client, server:
             fd = server.fileno()
             self.child = subprocess.Popen(
-                [sys.executable, "-B", str(Path(__file__).resolve()), str(fd), str(release), *names],
+                [sys.executable, "-B", str(Path(__file__).with_name(worker).resolve()), str(fd), str(release), *names],
                 pass_fds=(fd,), stdin=subprocess.DEVNULL,
             )
             self.link = Connection(client.detach())
         try:
             if self._read(12.0) != b"ready":
-                raise RuntimeError("Invalid H worker startup")
+                raise RuntimeError("Invalid position worker startup")
         except BaseException:
             self.close()
             raise
@@ -51,14 +51,31 @@ class HFeedback:
 
     def _read(self, timeout):
         if not self.link.poll(timeout):
-            raise TimeoutError("G1-H-v1 estimator timeout")
+            raise TimeoutError("Position estimator timeout")
         try:
             packet = self.link.recv_bytes(2048)
         except (OSError, EOFError) as exc:
-            raise RuntimeError("G1-H-v1 estimator stopped") from exc
+            raise RuntimeError("Position estimator stopped") from exc
         if packet[:1] == b"!":
             raise RuntimeError(packet[1:].decode(errors="replace"))
         return packet
+
+    def exchange(self, row, width):
+        self.link.send_bytes(row.astype(np.float64, copy=False).tobytes())
+        packet = self._read(self.timeout)
+        if packet[:1] != b"+" or len(packet) != 1 + 8 * width:
+            raise RuntimeError("Invalid position estimator reply")
+        values = np.frombuffer(packet, dtype=np.float64, offset=1)
+        if not np.isfinite(values).all():
+            raise ValueError("Nonfinite position estimator reply")
+        return values
+
+
+class HFeedback(FeedbackProcess):
+    def __init__(self, release, names, timeout):
+        super().__init__(release, names, timeout, "h_feedback.py")
+        self.tail = deque(maxlen=TAIL)
+        self.active = False
 
     def reset(self):
         self.tail.clear()
@@ -79,11 +96,41 @@ class HFeedback:
             row = np.concatenate((ahrs["R"].ravel(), *self.tail))
             self.tail.clear()
             self.active = True
-        self.link.send_bytes(row.astype(np.float64, copy=False).tobytes())
-        packet = self._read(self.timeout)
-        if packet[:1] != b"+" or len(packet) != 1 + 8 * len(UNAVAILABLE):
-            raise RuntimeError("Invalid G1-H-v1 reply")
-        return np.frombuffer(packet, dtype=np.float64, offset=1)
+        return self.exchange(row, len(UNAVAILABLE))
+
+
+MT_REST = 600
+MT_UNAVAILABLE = (*UNAVAILABLE, 0.)  # plus heading from the same MT state as XY
+
+
+class MTFeedback(FeedbackProcess):
+    def __init__(self, release, names, timeout):
+        super().__init__(release, names, timeout, "mt_estimator.py")
+        self.reset()
+
+    def reset(self):
+        self.rest = []
+        self.last = None
+
+    def step(self, sample, ahrs):
+        # Y is the operator's stationary confirmation. Only consecutive
+        # samples passing the same joint, accelerometer and gyro gates count.
+        if not ahrs["count"]:
+            self.reset()
+            return MT_UNAVAILABLE
+        if self.last is not None and abs(sample.timestamp - self.last - .005) > 1.e-5:
+            raise ValueError("MT sensor clock discontinuity")
+        self.last = sample.timestamp
+        if len(self.rest) < MT_REST:
+            self.rest.append(sample.gyro.copy())
+            if ahrs["count"] != len(self.rest) or ahrs["ready"] != (len(self.rest) == MT_REST):
+                raise RuntimeError("MT and AHRS calibration windows disagree")
+            if ahrs["ready"]:
+                initial = np.concatenate((ahrs["R"].ravel(), np.asarray(self.rest).ravel()))
+                return self.exchange(initial, len(MT_UNAVAILABLE))
+            return MT_UNAVAILABLE
+        row = np.concatenate(([sample.timestamp], sample.gyro, sample.force, sample.q, sample.dq))
+        return self.exchange(row, len(MT_UNAVAILABLE))
 
 
 def _worker(link, release, names):

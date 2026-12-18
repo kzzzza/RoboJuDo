@@ -45,11 +45,13 @@ def add_unified_arguments(parser, *, launcher=False):
         parser.add_argument("--backward-path", help="Stable UFO B ONNX used by the Teacher")
     parser.add_argument("--control-input", choices=("unitree", "keyboard", "joystick"))
     parser.add_argument("--mouse-hands", action="store_true", help="Enable drag/wheel hand edits")
-    parser.add_argument("--h-release", help="Optional G1-H-v1 directory for video XY feedback")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--h-release", help="G1-H-v1 directory for video XY feedback")
+    group.add_argument("--mt-release", help="MT mt2 precise release for video XY feedback (3 s stationary at Y)")
 
 
 def _has_edits(args):
-    return any(getattr(args, key, None) for key in ("control_input", "mouse_hands", "h_release", "backward_path"))
+    return any(getattr(args, key, None) for key in ("control_input", "mouse_hands", "h_release", "mt_release", "backward_path"))
 
 
 def unified_flags(args, root, *, real):
@@ -61,8 +63,9 @@ def unified_flags(args, root, *, real):
     flags = ["--control-input", source, "--backward-path", str(path)]
     if args.mouse_hands:
         flags.append("--mouse-hands")
-    if args.h_release:
-        flags += ["--h-release", str((root / Path(args.h_release).expanduser()).resolve())]
+    for flag, path in (("--h-release", args.h_release), ("--mt-release", args.mt_release)):
+        if path is not None:
+            flags += [flag, str((root / Path(path).expanduser()).resolve())]
     return ["--emit-editable"], flags
 
 
@@ -71,8 +74,9 @@ def select_control(args, parser):
     if unified:
         if args.with_amo or args.policy_version not in (None, "c-full4") or args.variant not in (None, "teacher"):
             parser.error("--ufo-only requires Teacher + C_full4 without --with-amo")
-        if args.h_release and not args.xy_config:
-            parser.error("--h-release requires the calibrated token --xy-config for feedback")
+        for path in (args.h_release, args.mt_release):
+            if path is not None and (not path.strip() or not args.xy_config):
+                parser.error("Position feedback requires a release directory and calibrated token --xy-config")
         if args.control_input == "unitree" and not hasattr(args, "net_if"):
             parser.error("unitree input requires a real G1 DDS workstation")
         args.policy_version, args.variant = "c-full4", "teacher"
@@ -104,7 +108,7 @@ def configure_policy_options(cfg, args):
         if cfg.control_input == "unitree" and cfg.env.is_sim:
             raise ValueError("Unitree input requires real G1 DDS")
         cfg.mouse_hands = args.mouse_hands
-        cfg.h_release, cfg.backward_path = args.h_release, args.backward_path
+        cfg.h_release, cfg.mt_release, cfg.backward_path = args.h_release, args.mt_release, args.backward_path
     elif _has_edits(args):
         raise ValueError("Manual editing requires a unified pipeline configuration")
     policy_type = cfg.policy.policy_type

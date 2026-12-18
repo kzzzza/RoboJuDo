@@ -110,6 +110,7 @@ class g1_ufo_video_real_workstation_unified(g1_ufo_video_real_workstation_c_full
     control_input: str = "unitree"
     mouse_hands: bool = False
     h_release: str | None = None
+    mt_release: str | None = None
     backward_path: str | None = None
     # The new reader decodes the same DDS snapshot as joint feedback (including R2).
     ctrl: list = [LatentCtrlCfg(source="socket", variant="teacher", stale_seconds=.2, max_age_seconds=.2)]
