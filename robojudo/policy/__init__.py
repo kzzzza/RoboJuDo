@@ -39,3 +39,4 @@ policy_registry.add("ProtoMotionsTrackerPolicy", ".protomotions_tracker_policy")
 policy_registry.add("UfoM0Policy", ".ufo_m0_policy")
 
 policy_registry.add("UfoCFull4Policy", ".ufo_c_full4_policy")
+policy_registry.add("Ufo192Policy", ".ufo_task_policy")

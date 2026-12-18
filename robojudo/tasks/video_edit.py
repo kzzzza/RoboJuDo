@@ -60,18 +60,23 @@ def _heading(q):
 def _z(value):
     z = np.asarray(value, dtype=np.float32)
     if z.shape != (256,) or not np.isclose(np.linalg.norm(z), 16., atol=.001):
-        raise ValueError("invalid stable UFO z")
+        raise ValueError("invalid UFO z")
     return z
 
 
 class VideoEditor:
     """Use reset() on new sessions, loss of control or changes of z source."""
 
-    def __init__(self, default_pos, joint_names, *, backward_path=None, xml=None):
+    def __init__(self, default_pos, joint_names, *, backward_path=None, video_backward=None, xml=None):
         self.m = m = _robot(Path(xml or XML), joint_names)
         self.w = mj.MjData(m)
-        b = _session(Path(backward_path or BACKWARD).expanduser(), BACKWARD_SHA,
-                     {"state": 64, "privileged_state": 463}, {"z": 256}, False)
+        self.reencode = video_backward is not None
+        if self.reencode and backward_path is not None:
+            raise ValueError("Cannot combine a paired B session with a stable backward path")
+        b = video_backward if self.reencode else _session(
+            Path(backward_path or BACKWARD).expanduser(), BACKWARD_SHA,
+            {"state": 64, "privileged_state": 463}, {"z": 256}, False
+        )
         self.ref = Reference(m, b, default_pos)
         if not np.array_equal(m.jnt_bodyid[1:], self.ref.body_ids[1:]):
             raise ValueError("G1 body and B feature order disagree")
@@ -279,6 +284,18 @@ class VideoEditor:
             p[277:370].reshape(31, 3)[b] += self.last_vel[a] @ heading
             p[370:].reshape(31, 3)[b] += self.last_omega[a] @ heading
 
+    def _encode(self, s, p):
+        return _z(self.ref.backward.run(["z"], {"state": s[None], "privileged_state": p[None]})[0][0])
+
+    def _unedited(self, source, raw):
+        # RZ04 z belongs to the original Teacher. It must never reach the 192M Actor.
+        if not self.reencode:
+            return raw.copy()
+        if source.get("state") is None or source.get("privileged_state") is None:
+            raise ValueError("192M needs the Teacher's same-frame B features")
+        return self._encode(vector(source["state"], 64).astype(np.float32),
+                            vector(source["privileged_state"], 463).astype(np.float32))
+
     def video(self, source, joints, velocity=(0., 0.), palms=None, *, xy=None, yaw=None,
               feedback=False, enabled=True):
         """Return z. palms is (left, right) XYZ offsets in the moving torso, metres.
@@ -286,10 +303,10 @@ class VideoEditor:
         joints are measured XML-order angles. xy and yaw, when requested, must
         refer to the same estimator frame. A missing tick must be sent as None.
         """
-        raw = _z(source["z"])
+        raw = _z(source["z"])  # keep the incoming packet validity check for both bundles
         if not enabled:
             self.reset()
-            return raw.copy()
+            return self._unedited(source, raw)
         velocity = vector(velocity, 2)
         request = np.zeros((2, 3)) if palms is None else np.asarray(palms, dtype=float)
         if request.shape != (2, 3) or not np.isfinite(request).all():
@@ -303,7 +320,7 @@ class VideoEditor:
             self.ik_error.fill(0.)
             self.backoff = False
         if not (editing or feedback or velocity.any() or self.prev.any() or self.base is not None):
-            return raw.copy()
+            return self._unedited(source, raw)
         if any(source.get(k) is None for k in ("qpos", "state", "privileged_state")):
             raise ValueError("video editing requires a teacher packet with B features")
         q = vector(source["qpos"], 36)
@@ -312,7 +329,7 @@ class VideoEditor:
         if not self.cmd.any():
             self.support.fill(0.)
         if not editing and not self.cmd.any():
-            return raw.copy()
+            return self._unedited(source, raw)
         s = vector(source["state"], 64).astype(np.float32)
         p = vector(source["privileged_state"], 463).astype(np.float32)
         original = self._fk(q)
@@ -320,4 +337,4 @@ class VideoEditor:
             self._shift(p)
         if editing:
             self._arms(q, h, vector(joints, 29), original, s, p)
-        return _z(self.ref.backward.run(["z"], {"state": s[None], "privileged_state": p[None]})[0][0])
+        return self._encode(s, p)

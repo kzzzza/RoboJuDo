@@ -10,7 +10,7 @@ from robojudo.deploy.options import (
     add_trial_arguments, add_vision_arguments, trial_commands, validate_trial_arguments,
 )
 from robojudo.video.latent_packet import VARIANTS
-from robojudo.deploy.models import CONTROL_MODELS, add_unified_arguments, select_control, unified_flags
+from robojudo.deploy.models import CONTROL_MODELS, add_unified_arguments, select_control, unified_flags, new_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = "g1_ufo_video_real_workstation"
@@ -87,6 +87,11 @@ def main():
               "policy_version": args.policy_version, "policy_path": args.policy_path,
               "sensor_clock": args.sensor_clock,
               "status": "starting", "robot_models_deployed": False}
+    if args.ufo_only:
+        report["ufo_model"] = args.ufo_model or "stable"
+        if args.ufo_model == "192m":
+            report["policy_version"] = "192m-c14000"
+            report["policy_path"] = str(new_directory(args, ROOT) / "heading.pt")
     try:
         with control_log.open("w") as control_file, vision_log.open("w") as vision_file:
             command = [vision_python, str(ROOT / "scripts/run_ufo_video_source.py"),

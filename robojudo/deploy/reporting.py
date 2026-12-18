@@ -32,6 +32,7 @@ def write_video_report(pipeline, cfg, args, cycle_times, started_at, cycle_count
             (row["video_session"], row["video_frame"]) for row in metrics if row.get("z_source") == "video"
         })
         report["ufo_only"] = True
+        report["ufo_model"] = pipeline.ufo_model
     if getattr(cfg.policy, "policy_path", None) is not None:
         report["policy_version"] = pipeline.policy_version
         report["policy_path"] = cfg.policy.policy_path

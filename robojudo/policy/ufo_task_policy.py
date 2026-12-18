@@ -1,4 +1,4 @@
-"""Matched 50 Hz task policies. Explicit opt-in, no change to video or DDS launchers."""
+"""Matched 50 Hz task policies and the opt-in 192M unified video policy."""
 import json
 from pathlib import Path
 
@@ -9,6 +9,8 @@ import torch
 from robojudo.config.g1.policy.g1_ufo_c_full4_policy_cfg import G1UfoCFull4PolicyCfg
 from robojudo.policy.ufo_c_full4_policy import UfoCFull4Policy, ZCorrection
 from robojudo.policy.ufo_heading_policy import UfoHeadingPolicy
+from robojudo.policy.yaw_blend import YawBlend
+from robojudo.policy import policy_registry
 from robojudo.video.c_full4_assets import ACTOR_SHA, BACKWARD_SHA
 from robojudo.video.model_assets import digest
 
@@ -27,10 +29,13 @@ def _verified(path, expected):
     return path
 
 
-def _session(path, expected, inputs, outputs, new):
+def _session(path, expected, inputs, outputs, new, worker=None):
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = opts.inter_op_num_threads = 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    if worker is not None:
+        opts.intra_op_num_threads = 2
+        opts.add_session_config_entry("session.intra_op_thread_affinities", str(worker + 1))
     session = ort.InferenceSession(
         str(_verified(path, expected)), sess_options=opts, providers=["CPUExecutionProvider"]
     )
@@ -45,7 +50,7 @@ def _session(path, expected, inputs, outputs, new):
 class _TaskPolicy(UfoCFull4Policy):
     """Original history, yaw alignment and record_applied, including the exact stable+C path."""
 
-    def __init__(self, model, directory, yaw):
+    def __init__(self, model, directory, yaw, *, cfg=None):
         self.model_name = model
         self.yaw_enabled = yaw
         stable = model == "stable"
@@ -54,7 +59,7 @@ class _TaskPolicy(UfoCFull4Policy):
         self.directory = directory
         actor = directory / ("models/ufo_policy.onnx" if stable else "model/actor.onnx")
         checkpoint = directory / ("best.pt" if stable else "heading.pt")
-        cfg = G1UfoCFull4PolicyCfg(
+        cfg = cfg or G1UfoCFull4PolicyCfg(
             model_dir=str(directory), policy_path=str(checkpoint if yaw else actor), actor_worker_cpu=None
         )
         if stable and yaw:
@@ -63,8 +68,10 @@ class _TaskPolicy(UfoCFull4Policy):
 
         # The original constructor loads selected16000. A different latent space or
         # a disabled correction must never read that checkpoint.
+        self.yaw_blend = YawBlend(cfg.yaw_blend)
         UfoHeadingPolicy.__init__(self, cfg, device="cpu")
-        self.actor_worker_cpu, self.actor_threads = None, 1
+        self.actor_worker_cpu = cfg.actor_worker_cpu
+        self.actor_threads = 2 if self.actor_worker_cpu is not None else 1
         self.policy_path = checkpoint if yaw else actor
         self.policy_sha256 = NEW_C if yaw else self.actor_sha256
         self.selected_step = 14000 if yaw else 0
@@ -91,7 +98,8 @@ class _TaskPolicy(UfoCFull4Policy):
             selected_step=self.selected_step, checkpoint_sha256=NEW_C if yaw else None,
             policy_hz=50, imu_hz=200,
         )
-        self.actor = _session(actor, self.actor_sha256, {"actor_obs": 721}, {"action": 29}, not stable)
+        self.actor = _session(actor, self.actor_sha256, {"actor_obs": 721}, {"action": 29},
+                              not stable, worker=self.actor_worker_cpu)
         self.correction = None
         self._initial_fallback_count = 0
         if yaw:
@@ -126,12 +134,34 @@ class _TaskPolicy(UfoCFull4Policy):
         return 5 * self.last_combined * self.target_scale
 
 
+def _new_backward(directory):
+    return _session(directory / "model/backward_encoder.onnx", NEW_B,
+                    {"state": 64, "privileged_state": 463}, {"z": 256}, True)
+
+
+@policy_registry.register
+class Ufo192Policy(_TaskPolicy):
+    """One matched 192M Actor, B and heading correction before entering SDK control."""
+
+    def __init__(self, cfg_policy, device="cpu"):
+        directory = Path(cfg_policy.model_dir).expanduser().resolve()
+        if device != "cpu" or Path(cfg_policy.policy_path).resolve() != directory / "heading.pt":
+            raise ValueError("192m requires CPU inference and its own heading.pt")
+        reference = G1UfoCFull4PolicyCfg()
+        for field in ("obs_dof", "action_dof", "effort_limits", "freq", "history_length"):
+            if getattr(cfg_policy, field) != getattr(reference, field):
+                raise ValueError(f"192m G1 deployment contract mismatch: {field}")
+        super().__init__("192m", directory, True, cfg=cfg_policy)
+        self.video_backward = _new_backward(directory)
+
+
 def make_task_policy(model, stable_dir, stable_b, new_assets, yaw):
     """Return a RoboJuDo policy and its B session. Only the selected assets are opened."""
     if model not in ("stable", "192m") or not isinstance(yaw, bool):
         raise ValueError("Choose stable or 192m and an explicit boolean yaw setting")
     new = model == "192m"
     directory = Path(new_assets if new else stable_dir).expanduser().resolve()
-    path = directory / "model/backward_encoder.onnx" if new else Path(stable_b).expanduser()
-    backward = _session(path, NEW_B if new else BACKWARD_SHA, {"state": 64, "privileged_state": 463}, {"z": 256}, new)
+    backward = _new_backward(directory) if new else _session(
+        Path(stable_b).expanduser(), BACKWARD_SHA, {"state": 64, "privileged_state": 463}, {"z": 256}, False
+    )
     return _TaskPolicy(model, directory, yaw), backward

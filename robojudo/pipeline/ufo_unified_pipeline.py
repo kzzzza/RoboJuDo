@@ -57,8 +57,24 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
 
     def _prepare_unified(self, cfg):
         policy = self.policy.policy
+        self.ufo_model = getattr(policy, "model_name", "stable")
+        if self.ufo_model == "192m":
+            self.policy_version = "192m-c14000"
+            logger.warning("Experimental 192M + C14000. Previous motion tests recorded falls and extra flight.")
         self.editor = VideoEditor(policy.default_pos, policy.manifest["joint_names"],
-                                  backward_path=cfg.backward_path)
+                                  backward_path=cfg.backward_path,
+                                  video_backward=policy.video_backward if self.ufo_model == "192m" else None)
+        if self.ufo_model == "192m":
+            # Validate actual B -> C -> Actor execution before ensure_debug_mode releases SDK control.
+            try:
+                obs = np.concatenate((np.zeros(465, np.float32), self.editor.encoder.idle))
+                action = policy.get_action(obs)
+                if action.shape != (29,) or not np.isfinite(action).all() or policy.correction_fallback_count:
+                    raise ValueError("192m preflight failed")
+            finally:
+                policy.reset()
+        logger.info("UFO model=%s, yaw step=%d, checkpoint=%s",
+                    self.ufo_model, policy.selected_step, policy.policy_path)
         self.inputs = EditInput(source=cfg.control_input, mouse=cfg.mouse_hands,
                                 real=self._real_mode, clock=self._clock, affinity=self._cpu_affinity)
         self._last_z = self._blend_z = None
@@ -264,7 +280,7 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
         self._last_z, self._yaw = z, yaw
         self.counts["video_frames" if tracking else "walk_frames"] += 1
         row = self.video_metrics[-1]
-        row.update(z_source="video" if tracking else "walk", edit=self.editor.metrics(),
+        row.update(ufo_model=self.ufo_model, z_source="video" if tracking else "walk", edit=self.editor.metrics(),
                    input_reason=self._manual.reason, h_valid=self._estimate.get("h_valid"),
                    video_session=source.get("session_id") if tracking else None,
                    video_frame=source.get("frame_id") if tracking else None)
@@ -283,7 +299,9 @@ class UfoUnifiedPipeline(UfoCFull4Pipeline):
 
     def metrics(self):
         result = super().metrics()
-        result.update(position_source=self.position_source or "none",
+        model = self.policy.policy.manifest
+        result.update(ufo_model=self.ufo_model, actor_sha256=model["actor_sha256"],
+                      backward_sha256=model["backward_sha256"], position_source=self.position_source or "none",
                       calibration_samples=600 if self.position_source == "mt" else 200)
         return result
 

@@ -1,6 +1,6 @@
 # 单 UFO 行走与视频联合控制
 
-实验分支 `codex/ufo-unified-video`。在配置好 Teacher 和 C_full4 的 RoboJuDo 根目录运行。先做 MuJoCo 复测。当前尚无 4060、实体手柄或真机验证，S4 的控制 P99 有超过 20 ms 的记录。
+实验分支 `codex/ufo-unified-video`。在已配置 Teacher 和对应运动模型的 RoboJuDo 根目录运行。先做 MuJoCo 复测。当前尚无 4060、实体手柄或真机验证，S4 的控制 P99 有超过 20 ms 的记录。
 
 ## 1. 同步并启动仿真
 
@@ -19,6 +19,29 @@ git pull --ff-only origin codex/ufo-unified-video
 - 预览和录制沿用 `--display_ref --record`。原始参考窗显示视频人物的动作，观察手脚编辑效果请看受控机器人。原有 `--teacher-joint`、`--teacher-angular`、`--teacher-valid-dt`、`--yaw-blend` 和 `--trace-dir` 可继续用。
 - 日志仍在 `.local/camera_demo/run_*/` 与 `.local/workstation_runs/run_*/` 下。查看 `control_metrics.json` 的 `control_timing`、`samples[].z_source`、`edit`、`position_source`、`position_valid` 和 `dual_policy.events`。保留原日志字段名，只有一个 UFO 模型。
 
+### 切换 192M 模型
+
+`--ufo-only` 默认使用 `--model stable`，即 LAFAN + C16000。选 `--model 192m` 后，行走和视频全程使用 RGB Motion V1 的 1.92 亿训练样本检查点，以及配套的 B 和 C14000。**先做仿真。** 历史动作评估中 192M 出现过新增跌倒和异常腾空，尚未通过真机稳定性验收。
+
+**已解压 [roboh_assets](task_control.md) 的电脑**可直接复用原包。在仓库根目录运行以下命令。
+
+```bash
+.venv/bin/python scripts/run_ufo_camera_demo.py \
+  --ufo-only --model 192m --new-assets ../rj-tasks/assets/ufo_192m/assets \
+  --control-input keyboard --mouse-hands \
+  --camera-backend k4a --camera 0 --vision-profile low-latency
+```
+
+**只用 192M 独立包的电脑**先将 `ufo_192m.tar.gz` 放在仓库上一级。哈希校验通过后解压到 `.local/`，然后运行上面的命令，去掉 `--new-assets` 和它的路径。
+
+```bash
+echo '42b064d2d25d018cbb2d900cd112e874f36facd3fc5976bf8a4d19aa8ce57437  ../ufo_192m.tar.gz' | sha256sum -c - &&
+  mkdir -p .local && tar -xzf ../ufo_192m.tar.gz -C .local
+```
+
+- 默认新模型目录 `.local/ufo_192m/assets/` 下应有 `heading.pt`、`model/actor.onnx`、`model/backward_encoder.onnx`、`model/manifest.json`。启动时核验四项 SHA，缺失或错配会拒绝运行。不要替换视觉包中的 B，也不要另传 `--policy-path`。
+- 键鼠、摇杆、G1 工作站入口和下方 H / MT 参数保持一致。日志 `control_metrics.json` 中检查 `ufo_model=192m`、`policy_version=192m-c14000` 和 `dual_policy.selected_step=14000`。用同一相机和定位参数对照时，退出进程，移除 `--new-assets` 及路径并改为 `--model stable`。不支持运行中切换底座。
+
 ## 2. 操作与检查
 
 松开按键、摇杆回中。按 A 进入预备姿态，等约 3 秒。确认静止后按 Y。MT 保持静止至少 3 秒，H 或无位置反馈约 1 秒，出现 WALK 再回中半秒。按 B 重置视频并等待 TRACKING。Y 或 X 退回行走。R2 或空格请求停止，停止后先松开，再按 A、Y 重新准备。锁定的故障需检查日志后重启。
@@ -31,7 +54,7 @@ git pull --ff-only origin codex/ufo-unified-video
 | G1 手柄 | 按住 L1 / R1 选掌，右摇杆左右和上下调横向与高度，十字键上下调前后。松开肩键后右摇杆要回中。 |
 | 撤销和中断 | Backspace 或十字键左清除修正。Y/X、视觉超时、丢人或检测保持帧均撤销编辑并回到 UFO 行走。恢复视频需重新按 B。检查丢帧、漂移、脚滑、停止和回退。 |
 
-完整按键和限幅见[输入说明](edit_inputs.md)。所有模式切换只改变 z 的来源及其目标航向，切换时约 0.5 秒平滑过渡。启动预备和静止校准使用固定姿态，故障和停止沿用保护保持。稳定运行时只有一个 C_full4、一个 Actor 和一份实测动作历史。视频编辑在 B 之前进行，按当前姿态调整身体点速度和双臂参考，不叠加关节动作残差。不启用位置反馈且无编辑、过渡结束时直接使用 Teacher 原始 z。
+完整按键和限幅见[输入说明](edit_inputs.md)。所有模式切换只改变 z 的来源及其目标航向，切换时约 0.5 秒平滑过渡。启动预备和静止校准使用固定姿态，故障和停止沿用保护保持。稳定运行时只有一个配套的航向修正网络、一个 Actor 和一份实测动作历史。视频编辑在 B 之前进行，按当前姿态调整身体点速度和双臂参考，不叠加关节动作残差。稳定版在无位置反馈、无编辑且过渡结束时直接使用 Teacher 原始 z。192M 始终用配套 B 对同一帧的 64 + 463 维特征编码，包括无编辑和零位置修正时。
 
 ## 3. 选择视频 XY 反馈
 
@@ -59,4 +82,4 @@ G1 模式直接读取同一 DDS 反馈帧中的遥控按键和轴。选 `keyboar
 
 ## 回退
 
-退出程序后重新运行[原始实验命令](../experiment.md)即可对照。去掉 `--ufo-only`、`--control-input`、`--mouse-hands` 及所选的 `--h-release` 或 `--mt-release`，改用 `--policy-version c-full4 --variant teacher --with-amo`。两条旧实验分支都保留。
+退出程序后重新运行[原始实验命令](../experiment.md)即可对照。去掉 `--ufo-only`、`--model`、`--new-assets`、`--control-input`、`--mouse-hands` 及所选的 `--h-release` 或 `--mt-release`，改用 `--policy-version c-full4 --variant teacher --with-amo`。两条旧实验分支都保留。

@@ -117,8 +117,45 @@ class TrialCli(unittest.TestCase):
             self.assertNotIn("--h-release", control)
             self.assertEqual(control[control.index("--mt-release") + 1], str(self.base / "MT v1"))
 
+    def test_matched_192m_launchers(self):
+        self.config.write_text('{"schema":"rgb-bfm-hmr2-xy-v1"}')
+        runner = script("run_pipeline")
+        for module in (self.camera, self.workstation):
+            flags = ["--ufo-only", "--model", "192m", "--no-preview", "--vision-python", sys.executable,
+                     "--control-python", sys.executable, "--mouse-hands", "--mt-release", "MT", *self.both]
+            if module is self.workstation:
+                flags += ["--net-if", "lo", "--new-assets", str(self.base / "new assets")]
+            camera, control = self.capture(module, flags)
+            self.assertIn("--emit-editable", camera)
+            self.assertNotIn("--model", camera)
+            self.assertNotIn("--new-assets", camera)
+            self.assertNotIn("--backward-path", control)
+            self.assertNotIn("--with-amo", control)
+            with patch.object(sys, "argv", control[1:]):
+                parsed = runner.parse_args()
+            self.assertEqual(parsed.ufo_model, "192m")
+            self.assertEqual(Path(parsed.new_assets),
+                             self.base / "new assets" if module is self.workstation else ROOT / ".local/ufo_192m/assets")
+            self.assertTrue(parsed.mouse_hands)
+            self.assertTrue(parsed.mt_release)
+
+    def test_reject_mismatched_direct_pipeline(self):
+        from types import SimpleNamespace
+        from robojudo.deploy.models import configure_policy_options
+        cfg = SimpleNamespace(pipeline_type="UfoUnifiedPipeline")
+        args = SimpleNamespace(ufo_model="192m", policy_path=None, backward_path="old.onnx")
+        with self.assertRaisesRegex(ValueError, "own B"):
+            configure_policy_options(cfg, args)
+        cfg.pipeline_type = "UfoCFull4Pipeline"
+        args.backward_path = None
+        with self.assertRaisesRegex(ValueError, "unified"):
+            configure_policy_options(cfg, args)
+
     def test_reject_unsafe_unified_combinations(self):
-        for flags in (["--ufo-only", "--mt-release", "MT"], ["--mt-release", "MT"],
+        for flags in (["--model", "192m"], ["--ufo-only", "--new-assets", "wrong"],
+                      ["--ufo-only", "--model", "192m", "--policy-path", "best.pt"],
+                      ["--ufo-only", "--model", "192m", "--new-assets", " "],
+                      ["--ufo-only", "--mt-release", "MT"], ["--mt-release", "MT"],
                       ["--ufo-only", "--mt-release", "MT", "--xy-config", str(self.config)],
                       ["--ufo-only", "--mt-release", "MT", "--h-release", "H", *self.vision],
                       ["--ufo-only", "--with-amo"], ["--ufo-only", "--variant", "tcn-gru"],

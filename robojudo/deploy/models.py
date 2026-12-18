@@ -38,9 +38,12 @@ def validate_reference(model, variant):
 
 
 def add_unified_arguments(parser, *, launcher=False):
+    parser.add_argument("--model", choices=("stable", "192m"), dest="ufo_model",
+                        help="Unified UFO motion bundle: stable (default) or experimental 192m + C14000")
+    parser.add_argument("--new-assets", help="192m assets directory (default: .local/ufo_192m/assets)")
     if launcher:
         parser.add_argument("--ufo-only", action="store_true",
-                            help="One C_full4 UFO Actor for both walking and editable Teacher video")
+                            help="One matched UFO Actor for walking and editable Teacher video")
     else:
         parser.add_argument("--backward-path", help="Stable UFO B ONNX used by the Teacher")
     parser.add_argument("--control-input", choices=("unitree", "keyboard", "joystick"))
@@ -51,16 +54,34 @@ def add_unified_arguments(parser, *, launcher=False):
 
 
 def _has_edits(args):
-    return any(getattr(args, key, None) for key in ("control_input", "mouse_hands", "h_release", "mt_release", "backward_path"))
+    keys = ("control_input", "mouse_hands", "h_release", "mt_release", "backward_path", "ufo_model", "new_assets")
+    return any(getattr(args, key, None) for key in keys)
+
+
+def _check_bundle(args):
+    new = getattr(args, "ufo_model", None) == "192m"
+    path = getattr(args, "new_assets", None)
+    if path is not None and (not new or not path.strip()):
+        raise ValueError("--new-assets needs --model 192m and a non-empty path")
+    if new and (args.policy_path is not None or getattr(args, "backward_path", None) is not None):
+        raise ValueError("192m loads its own B and C14000. Remove --policy-path and --backward-path")
+
+
+def new_directory(args, root):
+    """Resolve the selected 192M package relative to the deployment repository."""
+    return (root / Path(args.new_assets or ".local/ufo_192m/assets").expanduser()).resolve()
 
 
 def unified_flags(args, root, *, real):
     if not args.ufo_only:
         return [], []
-    packages = (root / args.packages).resolve()
-    path = packages / "original_pipeline/models/ufo_g1/backward_encoder.onnx"
     source = args.control_input or ("unitree" if real else "keyboard")
-    flags = ["--control-input", source, "--backward-path", str(path)]
+    flags = ["--control-input", source]
+    if getattr(args, "ufo_model", None) == "192m":
+        flags += ["--model", "192m", "--new-assets", str(new_directory(args, root))]
+    else:
+        packages = (root / args.packages).resolve()
+        flags += ["--backward-path", str(packages / "original_pipeline/models/ufo_g1/backward_encoder.onnx")]
     if args.mouse_hands:
         flags.append("--mouse-hands")
     for flag, path in (("--h-release", args.h_release), ("--mt-release", args.mt_release)):
@@ -72,6 +93,10 @@ def unified_flags(args, root, *, real):
 def select_control(args, parser):
     unified = getattr(args, "ufo_only", False)
     if unified:
+        try:
+            _check_bundle(args)
+        except ValueError as exc:
+            parser.error(str(exc))
         if args.with_amo or args.policy_version not in (None, "c-full4") or args.variant not in (None, "teacher"):
             parser.error("--ufo-only requires Teacher + C_full4 without --with-amo")
         for path in (args.h_release, args.mt_release):
@@ -101,6 +126,7 @@ def select_control(args, parser):
 
 def configure_policy_options(cfg, args):
     if getattr(cfg, "pipeline_type", "") == "UfoUnifiedPipeline":
+        _check_bundle(args)
         if args.latent_variant not in (None, "teacher"):
             raise ValueError("Unified control requires an editable Teacher stream")
         args.latent_variant = "teacher"
@@ -147,3 +173,11 @@ def configure_policy_options(cfg, args):
         if not model.supports_policy_path:
             raise ValueError("--policy-path requires a C_full4 configuration")
         cfg.policy.policy_path = str(model.assets().resolve_policy(args.policy_path, cfg.policy.model_dir))
+    if getattr(args, "ufo_model", None) == "192m":
+        # Same heading/Teacher transport, separate and indivisible motion bundle.
+        if model is not CONTROL_MODELS["c-full4"] or cfg.pipeline_type != "UfoUnifiedPipeline":
+            raise ValueError("192m requires unified Teacher control")
+        directory = new_directory(args, Path(__file__).resolve().parents[2])
+        cfg.policy.model_dir = str(directory)
+        cfg.policy.policy_path = str(directory / "heading.pt")
+        cfg.policy.policy_type = "Ufo192Policy"

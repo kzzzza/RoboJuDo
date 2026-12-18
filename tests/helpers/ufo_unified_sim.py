@@ -33,27 +33,70 @@ def check(args, directory):
     cfg = ConfigManager("g1_ufo_video_camera_unified").get_cfg()
     cfg.ctrl[0].socket_path = endpoint
     cfg.env.render = False
-    cfg.control_input = "unitree"  # simulated UnitreeCtrl, no G1 or DDS
     if args.xml:
         cfg.env.xml = args.xml
     if args.assets:
         cfg.policy.model_dir = str(args.assets / "ufo_c_full4")
         cfg.policy.policy_path = str(args.assets / "ufo_c_full4/best.pt")
         cfg.backward_path = str(args.assets / "backward_encoder.onnx")
-    cfg.h_release, cfg.mt_release = args.h_release, args.mt_release
+    # Reproduce the real launcher. RZ04 is always emitted in the original Teacher's space.
+    from types import SimpleNamespace
+    from robojudo.deploy.models import configure_policy_options
+    from robojudo.policy.ufo_task_policy import _session, NEW_ACTOR, NEW_B, NEW_C
+    from robojudo.video.c_full4_assets import BACKWARD_SHA
+    from robojudo.tasks.video_edit import BACKWARD
+    teacher_b = _session(Path(cfg.backward_path or BACKWARD), BACKWARD_SHA, {"state": 64, "privileged_state": 463},
+                         {"z": 256}, False)
+    configure_policy_options(cfg, SimpleNamespace(
+        ufo_model=args.model, new_assets=args.new_assets, policy_path=None, latent_variant="teacher",
+        backward_path=cfg.backward_path if args.model == "stable" else None, control_input=None,
+        mouse_hands=False, h_release=args.h_release, mt_release=args.mt_release,
+    ))
+    cfg.control_input = "unitree"  # simulated UnitreeCtrl, no G1 or DDS
     feedback = bool(cfg.h_release or cfg.mt_release)
     p = pipeline_registry.get(cfg.pipeline_type)(cfg)
     actor = p.policy.policy.actor
     assert not hasattr(p, "amo")
     assert p.profiles["POSE"] is p.profiles["UFO"]
     q = _neutral(p.editor.m, p.editor.w, p.editor.ref.default)
+    assert p.ufo_model == args.model
+    assert p.policy.policy.selected_step == (14000 if args.model == "192m" else 16000)
+    features = p.editor.ref.features(q)
+    original = teacher_b.run(["z"], features)[0][0]
+    expected = p.editor.ref.backward.run(["z"], features)[0][0]
+    packet = dict(qpos=q, z=original, state=features["state"][0], privileged_state=features["privileged_state"][0])
+    if args.model == "192m":
+        assert np.linalg.norm(expected-original) > 1.
+        assert p.policy.policy.policy_sha256 == NEW_C
+        assert p.policy.policy.manifest["actor_sha256"] == NEW_ACTOR
+        assert p.policy.policy.manifest["backward_sha256"] == NEW_B
+        with np.testing.assert_raises(ValueError):
+            p.editor.video(dict(z=original), q[7:])
+    for values in ({}, {"enabled": False}, dict(feedback=True, xy=np.zeros(2), yaw=0.)):
+        for sent in (original, -original):
+            p.editor.reset()
+            got = p.editor.video(dict(packet, z=sent), q[7:], **values)
+            np.testing.assert_array_equal(got, expected if args.model == "192m" else sent)
+    p.editor.reset()
     samples, poses = [], []
     # Truth is paired offline by the raw sensor timestamp, never fed to either policy.
     truth, estimated = {}, []
     sensor = p.env.sensor_callback
 
+    # Same 200 Hz simulation clock as the sensor tap. Diagnostics never enter control.
+    foot_ids = [p.env.model.body(side + "_ankle_roll_link").id for side in ("left", "right")]
+    is_foot = np.isin(p.env.model.geom_bodyid, foot_ids)
+    ground = p.env.model.geom_bodyid == 0
+    unsupported = longest = 0
+
     def pair(data):
+        nonlocal unsupported, longest
         truth[round(data.time, 6)] = data.qpos[:7].copy()
+        if p.real_state in ("WALK", "RESETTING_VISION", "TRACKING"):
+            a, b = data.contact.geom.T
+            touching = np.any(((ground[a] & is_foot[b]) | (ground[b] & is_foot[a])) & (data.contact.dist <= 0))
+            unsupported = 0 if touching else unsupported + 1
+            longest = max(longest, unsupported)
         sensor(data)
 
     p.env.sensor_callback = pair
@@ -77,7 +120,7 @@ def check(args, directory):
         if stream:
             q[7 + 18] = p.editor.ref.default[18] + .12 * np.sin(p.timestep * .04)
             features = p.editor.ref.features(q)
-            z = p.editor.ref.backward.run(["z"], features)[0][0]
+            z = teacher_b.run(["z"], features)[0][0]
             camera.sendto(encode_packet(
                 "teacher", p.timestep, time.monotonic(), z, session_id=teacher.session_id,
                 sample_time=p.timestep * p.dt, root_position=q[:3], root_quaternion=q[3:7],
@@ -113,8 +156,10 @@ def check(args, directory):
         cycle("Y")
         wait("WALK")
         hist = p.policy.policy.history
+        start_xy = p.env.data.qpos[:2].copy()
         for i in range(100):
             cycle(go=35 <= i < 85, stream=False)
+        walk_xy = p.env.data.qpos[:2].copy() - start_xy
         assert p.real_state == "WALK" and p._walking_unlocked
         cycle("B")
         wait("TRACKING")
@@ -163,7 +208,10 @@ def check(args, directory):
             assert p.real_state == "WALK"
         cycle("R2")
         assert p.real_state == "STOPPED" and p._observing is False
-        report = dict(states=[r["state"] for r in p.events], counts=dict(p.counts),
+        report = dict(model=p.ufo_model, yaw_step=p.policy.policy.selected_step,
+                      walk_xy_m=walk_xy.tolist(), max_no_foot_contact_ms=5 * longest,
+                      yaw_mae_deg=float(np.rad2deg(np.mean([abs(row["yaw_error_rad"]) for row in p.video_metrics]))),
+                      states=[r["state"] for r in p.events], counts=dict(p.counts),
                       mujoco=mujoco.__version__, position=p.position_source, min_height=float(np.min(poses, axis=0)[2]),
                       max_tilt=max(row["base_tilt_rad"] for row in p.video_metrics),
                       p99_ms=1000 * np.percentile(samples, 99), over20ms=int(np.sum(np.array(samples) > .02)),
@@ -182,7 +230,10 @@ def check(args, directory):
                           estimator_p99_ms=1000*p._estimate["compute_p99_s"],
                           peak_xy_error=float(max(np.linalg.norm(r["edit"]["xy_error"]) for r in p.video_metrics)))
         print(json.dumps(report))
-        json.dumps(p.metrics())
+        metrics = p.metrics()
+        assert metrics["ufo_model"] == args.model
+        assert metrics["correction_fallback_count"] == 0
+        json.dumps(metrics)
         assert report["min_height"] > .45
     finally:
         p.safe_stop()
@@ -195,6 +246,8 @@ def check(args, directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path)
+    parser.add_argument("--model", choices=("stable", "192m"), default="stable")
+    parser.add_argument("--new-assets")
     parser.add_argument("--xml")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--h-release")
